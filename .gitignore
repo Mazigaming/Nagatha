@@ -1,0 +1,9 @@
+/target/
+/Cargo.lock
+*.7z
+*.zip
+*.tar.gz
+*.rs.bk
+*.bk
+.DS_Store
+Thumbs.db
