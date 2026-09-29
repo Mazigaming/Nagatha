@@ -1,42 +1,50 @@
 name = "blob"
 author = "Nagatha"
+description = "The default pixel blob."
+license = "CC0-1.0"
 scale = 1
-frame_width = 48
-frame_height = 48
+frame_width = 32
+frame_height = 32
 sheet = "sheet.png"
 default_anim = "idle"
 
 [animations.idle]
-frames = [0]
-fps = 1.0
+frames = [0, 1, 2, 3]
+fps = 2.0
 looping = true
 
 [animations.blink]
-frames = [1]
-fps = 1.0
+frames = [4, 5]
+fps = 8.0
 looping = false
+then = "idle"
 
 [animations.talk]
-frames = [2]
+frames = [6, 7, 8]
 fps = 4.0
 looping = true
 
 [animations.sleep]
-frames = [3]
+frames = [9, 10]
 fps = 1.0
 looping = true
 
 [animations.disappointed]
-frames = [4]
-fps = 1.0
+frames = [11, 12, 13, 14]
+fps = 2.0
 looping = true
 
 [animations.meltdown]
-frames = [5]
-fps = 6.0
+frames = [15, 16, 17, 18]
+fps = 7.0
 looping = true
 
 [animations.happy]
-frames = [6]
-fps = 3.0
-looping = true
+frames = [19, 20, 21]
+fps = 4.0
+looping = false
+then = "idle"
+
+[[idle_events]]
+anim = "blink"
+every = [3.0, 7.0]

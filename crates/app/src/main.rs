@@ -1,11 +1,11 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::thread;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use nagatha_core::*;
-use nagatha_platform_linux::{overlay::Overlay, window::WindowWatcher};
+use nagatha_platform_linux::overlay::Overlay;
+use nagatha_platform_linux::window::WindowWatcher;
 use nagatha_render::{anim::AnimPlayer, skin::Skin};
 
 #[derive(Parser)]
@@ -136,13 +136,12 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let (mut overlay, mut queue) = Overlay::new()?;
-    let _ = queue.blocking_dispatch(&mut overlay);
 
     let mut window_watcher = WindowWatcher::new()?;
 
     let mut player = skin
         .as_ref()
-        .map(|s| AnimPlayer::new(s.default_anim.clone(), true));
+        .map(|s| AnimPlayer::new(s.default_anim.clone()));
 
     println!("Nagatha v{} starting...", env!("CARGO_PKG_VERSION"));
     println!("Config loaded, core initialized.");
@@ -158,9 +157,12 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
 
     loop {
         let now = start.elapsed().as_secs_f64();
-        overlay.dispatch_pending(&mut queue);
-        for ev in overlay.drain_idle_events() {
+
+        for ev in overlay.drain_events() {
             let _ = core.handle(now, &ev);
+        }
+        for ev in overlay.drain_ui_events() {
+            let _ = core.handle(now, &nagatha_core::Event::Ui(ev));
         }
         for ev in window_watcher.events() {
             let _ = core.handle(now, &ev);
@@ -168,25 +170,14 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(ref mut p) = player {
             if let Some(ref skin) = skin {
                 let defs = &skin.anims;
-                let frame_idx = p.advance(now, defs);
-                if let Some(idx) = frame_idx {
+                if let Some(idx) = p.advance(now, defs) {
                     if let Some(frame) = skin.sheet.frame(idx) {
-                        let pixels: Vec<u32> = frame
-                            .pixels
-                            .chunks(4)
-                            .map(|c| {
-                                let r = c[0] as u32;
-                                let g = c[1] as u32;
-                                let b = c[2] as u32;
-                                let a = c[3] as u32;
-                                (a << 24) | (r << 16) | (g << 8) | b
-                            })
-                            .collect();
-                        let overlay_frame = nagatha_platform_linux::overlay::frame::Frame {
+                        let pixels = frame.to_argb_premul(skin.scale);
+                        let overlay_frame = nagatha_platform_linux::overlay::frame::Frame::new(
                             pixels,
-                            width: frame.width,
-                            height: frame.height,
-                        };
+                            frame.width * skin.scale,
+                            frame.height * skin.scale,
+                        );
                         overlay.present(overlay_frame);
                     }
                 }
@@ -208,7 +199,15 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             Err(e) => eprintln!("ctl accept: {}", e),
         }
 
-        thread::sleep(Duration::from_millis(50));
+        let timeout = player
+            .as_ref()
+            .and_then(|p| {
+                let skin = skin.as_ref()?;
+                p.next_wakeup(now, &skin.anims)
+            })
+            .map(|t| Duration::from_secs_f64((t - now).max(0.01)));
+
+        let _ = overlay.wait(&mut queue, &[], timeout);
     }
 }
 

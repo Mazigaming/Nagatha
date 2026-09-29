@@ -9,9 +9,10 @@ description = "Linux (Hyprland) platform layer: layer-shell overlay, IPC, idle, 
 [dependencies]
 nagatha-core = { path = "../core" }
 nagatha-render = { path = "../render" }
-smithay-client-toolkit = { version = "0.21", features = ["calloop"] }
-wayland-protocols = { version = "0.32", features = ["staging", "unstable"] }
-wayland-protocols-wlr = "0.3"
+serde_json = "1"
+smithay-client-toolkit = { version = "0.21", default-features = false }
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "macros"] }
 dirs = "6"
+rustix = { version = "1", features = ["event", "net"] }
+wayland-protocols = { version = "0.32", features = ["staging", "unstable"] }
