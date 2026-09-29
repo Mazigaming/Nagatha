@@ -1,0 +1,17 @@
+- at: 09:00
+  event:
+    type: active_window
+    app: firefox
+    title: "YouTube"
+- at: 09:38
+  expect:
+    coach: distraction
+    level: 4
+- at: 09:39
+  event:
+    type: ctl
+    cmd:
+      type: mercy_on
+- at: 09:40
+  expect:
+    level_le: 2

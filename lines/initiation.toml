@@ -1,0 +1,7 @@
+level1 = ["'{task}'. You said it. Want a 2-minute deal?", "It's been {mins} minutes and the doc is still closed. Open it. Just open it."]
+level2 = ["I'll sit here quietly until you type one sentence. One."]
+level3 = ["Nobody is asking for good. Just started."]
+level4 = ["Okay. I'm not leaving until you type something."]
+
+[praise]
+started = ["Ten seconds after I said something. Absolute professional."]

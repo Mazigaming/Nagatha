@@ -1,0 +1,30 @@
+[package]
+name = "nagatha"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "The Nagatha desktop pet binary and CLI"
+
+[[bin]]
+name = "nagatha"
+path = "src/main.rs"
+
+[[bin]]
+name = "nagatha-ctl"
+path = "src/ctl.rs"
+
+[dependencies]
+nagatha-core = { path = "../core" }
+nagatha-render = { path = "../render" }
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "macros"] }
+serde_json = "1"
+dirs = "6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nagatha-platform-linux = { path = "../platform-linux" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nagatha-platform-windows = { path = "../platform-windows" }

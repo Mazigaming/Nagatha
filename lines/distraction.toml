@@ -1,0 +1,7 @@
+level1 = ["Hey. {app}. Was that the plan?", "Quick check: is {app} a choice or a reflex?"]
+level2 = ["{mins} minutes on {app}. I'm not mad. I'm just taking notes."]
+level3 = ["I'm in the middle of your screen now. Your task was '{task}'. Remember it?"]
+level4 = ["The logs are damning. Two minutes of work, or tell me it's a break."]
+
+[praise]
+back_to_work = ["Look at you. Back in the game.", "See? Ten seconds and you're a hero."]

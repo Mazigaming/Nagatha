@@ -1,0 +1,21 @@
+- at: 09:00
+  event:
+    type: active_window
+    app: firefox
+    title: "Reddit - r/adhd"
+- at: 09:03
+  expect:
+    coach: distraction
+    level: 1
+- at: 09:20
+  expect:
+    coach: distraction
+    level: 3
+- at: 09:21
+  event:
+    type: active_window
+    app: code
+    title: "main.rs"
+- at: 09:22
+  expect:
+    level_le: 1

@@ -1,0 +1,18 @@
+- at: 10:00
+  event:
+    type: active_window
+    app: code
+    title: "main.rs"
+- at: 11:30
+  expect:
+    coach: body
+    level: 1
+- at: 11:31
+  event:
+    type: active_window
+    app: code
+    title: "main.rs"
+- at: 12:00
+  expect:
+    coach: body
+    level: 2

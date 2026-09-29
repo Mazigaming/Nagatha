@@ -1,0 +1,13 @@
+[[rules]]
+app = "firefox|chromium|chrome"
+title = "(?i)youtube|reddit|twitter|x\\.com|tiktok|twitch"
+category = "distraction"
+
+[[rules]]
+app = "code|nvim|alacritty|kitty|obsidian"
+category = "work"
+
+[[rules]]
+app = "zoom|teams|discord"
+title = "(?i)meeting|call"
+category = "meeting"

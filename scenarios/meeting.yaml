@@ -1,0 +1,17 @@
+- at: 09:00
+  event:
+    type: active_window
+    app: zoom
+    title: "Team standup"
+- at: 09:30
+  expect:
+    level_le: 0
+- at: 09:31
+  event:
+    type: active_window
+    app: firefox
+    title: "YouTube"
+- at: 10:00
+  expect:
+    coach: distraction
+    level: 4

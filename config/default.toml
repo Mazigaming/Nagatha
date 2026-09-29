@@ -1,0 +1,32 @@
+[general]
+mercy = false
+pause_on_fullscreen = true
+skin = "blob"
+scale = 3
+
+[escalation]
+levels_min = [3, 8, 18, 38]
+global_min_gap_secs = 90
+jitter = 0.15
+
+[initiation]
+grace_min = 2
+ask_daily_focus = true
+
+[distraction]
+grace_secs = 20
+daily_budget_min = 45
+
+[time]
+checkin_every_min = 30
+
+[body]
+water_every_min = 60
+stretch_every_min = 50
+hyperfocus_after_min = 90
+meals = ["12:30", "19:00"]
+
+[privacy]
+log_titles = false
+pause_apps = ["keepassxc", "1password", "bitwarden"]
+private_title_patterns = ["Private Browsing", "Incognito", "InPrivate"]

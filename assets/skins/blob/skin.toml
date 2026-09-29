@@ -1,0 +1,42 @@
+name = "blob"
+author = "Nagatha"
+scale = 1
+frame_width = 48
+frame_height = 48
+sheet = "sheet.png"
+default_anim = "idle"
+
+[animations.idle]
+frames = [0]
+fps = 1.0
+looping = true
+
+[animations.blink]
+frames = [1]
+fps = 1.0
+looping = false
+
+[animations.talk]
+frames = [2]
+fps = 4.0
+looping = true
+
+[animations.sleep]
+frames = [3]
+fps = 1.0
+looping = true
+
+[animations.disappointed]
+frames = [4]
+fps = 1.0
+looping = true
+
+[animations.meltdown]
+frames = [5]
+fps = 6.0
+looping = true
+
+[animations.happy]
+frames = [6]
+fps = 3.0
+looping = true

@@ -1,0 +1,5 @@
+cargo:rerun-if-changed=build
+cargo:rustc-link-search=native=/home/mazito/Documents/Nagatha/target/debug/build/mlua-sys-fe002af2a2f071c3/out/lua-build/lib
+cargo:rustc-link-lib=static=lua5.4
+cargo:include=/home/mazito/Documents/Nagatha/target/debug/build/mlua-sys-fe002af2a2f071c3/out/lua-build/include
+cargo:lib=/home/mazito/Documents/Nagatha/target/debug/build/mlua-sys-fe002af2a2f071c3/out/lua-build/lib

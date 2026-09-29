@@ -1,0 +1,24 @@
+- at: 09:00
+  event:
+    type: ctl
+    cmd:
+      type: task_set
+      name: write report
+      est_mins: 30
+- at: 09:01
+  event:
+    type: active_window
+    app: firefox
+    title: "YouTube"
+- at: 09:03
+  expect:
+    coach: initiation
+    level: 1
+- at: 09:10
+  event:
+    type: active_window
+    app: code
+    title: "report.md"
+- at: 09:11
+  expect:
+    level: 0

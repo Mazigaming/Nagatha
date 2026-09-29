@@ -1,0 +1,4 @@
+level1 = ["It's been {mins} minutes. What are you doing right now?", "You said {est}m. It's been {mins}m. Math is not on your side."]
+level2 = ["Dentist in 10. Shoes. Keys. Go."]
+level3 = ["Your estimate was {est}m. You're at {mins}m. Adjust future you's plan."]
+level4 = ["This was supposed to take {est} minutes. Future you is screaming."]

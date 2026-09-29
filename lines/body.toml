@@ -1,0 +1,8 @@
+level1 = ["Water. now. I'll wait.", "Hydration check: {mins} minutes since last sip."]
+level2 = ["Two hours in the same window. Legs exist. Use them.", "Stretch. Five seconds. I'm not even mad."]
+level3 = ["It's 13:10 and I've seen no food. Sandwich. Any sandwich."]
+level4 = ["You're human-shaped, not code-shaped. Eat something."]
+
+[praise]
+watered = ["Hydrated. Proud.", "See? Water is easy."]
+stretched = ["And... stretch complete.", "Your back called. It says thanks."]

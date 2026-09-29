@@ -1,0 +1,17 @@
+[package]
+name = "nagatha-platform-linux"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Linux (Hyprland) platform layer: layer-shell overlay, IPC, idle, ctl socket, tint"
+
+[dependencies]
+nagatha-core = { path = "../core" }
+nagatha-render = { path = "../render" }
+smithay-client-toolkit = { version = "0.21", features = ["calloop"] }
+wayland-protocols = { version = "0.32", features = ["staging", "unstable"] }
+wayland-protocols-wlr = "0.3"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "macros"] }
+dirs = "6"

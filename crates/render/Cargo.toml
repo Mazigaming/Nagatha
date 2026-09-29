@@ -1,0 +1,15 @@
+[package]
+name = "nagatha-render"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Sprite loader, animation player, bubble/UI drawing for Nagatha"
+
+[dependencies]
+nagatha-core = { path = "../core" }
+png = "0.18"
+fontdue = "0.9"
+thiserror = "2"
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"

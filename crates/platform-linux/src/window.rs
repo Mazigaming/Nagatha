@@ -1,0 +1,108 @@
+use nagatha_core::Event;
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum WindowError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("window error: {0}")]
+    Window(String),
+}
+
+pub struct WindowWatcher {
+    socket_path: Option<PathBuf>,
+    stream: Option<UnixStream>,
+}
+
+impl WindowWatcher {
+    pub fn new() -> Result<Self, WindowError> {
+        let socket_path = std::env::var("XDG_RUNTIME_DIR").ok().and_then(|d| {
+            std::env::var("HYPRLAND_INSTANCE_SIGNATURE")
+                .ok()
+                .map(|sig| {
+                    PathBuf::from(d)
+                        .join("hypr")
+                        .join(sig)
+                        .join(".socket2.sock")
+                })
+        });
+        Ok(Self {
+            socket_path,
+            stream: None,
+        })
+    }
+
+    pub fn events(&mut self) -> Vec<Event> {
+        let path = match &self.socket_path {
+            Some(p) => p,
+            None => return Vec::new(),
+        };
+
+        if self.stream.is_none() {
+            match UnixStream::connect(path) {
+                Ok(stream) => {
+                    stream.set_nonblocking(true).ok();
+                    self.stream = Some(stream);
+                }
+                Err(_) => return Vec::new(),
+            }
+        }
+
+        let stream = match self.stream.as_mut() {
+            Some(s) => s,
+            None => return Vec::new(),
+        };
+
+        let mut events = Vec::new();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        loop {
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        line.clear();
+                        continue;
+                    }
+                    if let Some(ev) = parse_event(trimmed) {
+                        events.push(ev);
+                    }
+                    line.clear();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    self.stream = None;
+                    break;
+                }
+            }
+        }
+        events
+    }
+}
+
+fn parse_event(line: &str) -> Option<Event> {
+    let mut parts = line.split(">>");
+    let event = parts.next()?;
+    match event {
+        "activewindow" => {
+            let app = parts.next().unwrap_or("").to_string();
+            let title = parts.next().unwrap_or("").to_string();
+            Some(Event::ActiveWindow { app, title })
+        }
+        "fullscreen" => {
+            let val = parts.next().unwrap_or("0");
+            let fs = val == "1" || val == "true";
+            Some(Event::Fullscreen(fs))
+        }
+        "windowtitle" => {
+            let title = parts.next().unwrap_or("").to_string();
+            let app = String::new();
+            Some(Event::ActiveWindow { app, title })
+        }
+        _ => None,
+    }
+}
