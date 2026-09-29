@@ -6,7 +6,14 @@ use clap::{Parser, Subcommand};
 use nagatha_core::*;
 use nagatha_platform_linux::overlay::Overlay;
 use nagatha_platform_linux::window::WindowWatcher;
-use nagatha_render::{anim::AnimPlayer, skin::Skin};
+use nagatha_render::{
+    anim::AnimPlayer,
+    bubble::{Bubble, BubbleRenderer, TailSide},
+    compose::{compose, Placement},
+    skin::Skin,
+};
+
+const BUBBLE_SECS: f64 = 5.0;
 
 #[derive(Parser)]
 #[command(name = "nagatha")]
@@ -143,6 +150,12 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map(|s| AnimPlayer::new(s.default_anim.clone()));
 
+    let mut bubble_renderer = BubbleRenderer::new();
+    let font_path = PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf");
+    if let Err(e) = bubble_renderer.load_font(&font_path) {
+        eprintln!("Font load error: {}", e);
+    }
+
     println!("Nagatha v{} starting...", env!("CARGO_PKG_VERSION"));
     println!("Config loaded, core initialized.");
     println!(
@@ -155,30 +168,115 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let listener = std::os::unix::net::UnixListener::bind(ctl_socket_path())?;
     listener.set_nonblocking(true)?;
 
+    let mut pending_bubble: Option<Bubble> = None;
+    let mut bubble_until: f64 = 0.0;
+
+    const CLICK_PHRASES: &[&str] = &[
+        "hi.",
+        "pay attention to me.",
+        "I'm right here.",
+        "don't ignore me.",
+        "pet me.",
+        "I see you.",
+        "you're doing great... said no one.",
+    ];
+
     loop {
         let now = start.elapsed().as_secs_f64();
 
         for ev in overlay.drain_events() {
-            let _ = core.handle(now, &ev);
+            let actions = core.handle(now, &ev)?;
+            process_actions(
+                &mut core,
+                &mut player,
+                &mut pending_bubble,
+                &mut bubble_until,
+                now,
+                actions,
+                &mut overlay,
+            );
         }
         for ev in overlay.drain_ui_events() {
-            let _ = core.handle(now, &nagatha_core::Event::Ui(ev));
+            let actions = core.handle(now, &nagatha_core::Event::Ui(ev))?;
+            process_actions(
+                &mut core,
+                &mut player,
+                &mut pending_bubble,
+                &mut bubble_until,
+                now,
+                actions,
+                &mut overlay,
+            );
         }
         for ev in window_watcher.events() {
-            let _ = core.handle(now, &ev);
+            let actions = core.handle(now, &ev)?;
+            process_actions(
+                &mut core,
+                &mut player,
+                &mut pending_bubble,
+                &mut bubble_until,
+                now,
+                actions,
+                &mut overlay,
+            );
         }
+        for ev in overlay.drain_ui_events() {
+            if let nagatha_core::UiEvent::PetClicked = ev {
+                let idx = ((now * 7.0) as usize) % CLICK_PHRASES.len();
+                let text = CLICK_PHRASES[idx];
+                pending_bubble = Some(Bubble {
+                    text: text.to_string(),
+                    level: 0,
+                    buttons: vec![],
+                    tail_side: TailSide::Top,
+                    max_width: 240,
+                    padding: 8,
+                });
+                bubble_until = now + BUBBLE_SECS;
+            }
+            let actions = core.handle(now, &nagatha_core::Event::Ui(ev))?;
+            process_actions(
+                &mut core,
+                &mut player,
+                &mut pending_bubble,
+                &mut bubble_until,
+                now,
+                actions,
+                &mut overlay,
+            );
+        }
+
+        if pending_bubble.is_none() || now > bubble_until {
+            pending_bubble = None;
+        }
+
         if let Some(ref mut p) = player {
             if let Some(ref skin) = skin {
                 let defs = &skin.anims;
                 if let Some(idx) = p.advance(now, defs) {
                     if let Some(frame) = skin.sheet.frame(idx) {
                         let pixels = frame.to_argb_premul(skin.scale);
-                        let overlay_frame = nagatha_platform_linux::overlay::frame::Frame::new(
-                            pixels,
-                            frame.width * skin.scale,
-                            frame.height * skin.scale,
-                        );
-                        overlay.present(overlay_frame);
+                        let pet_w = frame.width * skin.scale;
+                        let pet_h = frame.height * skin.scale;
+                        let composed = if let Some(ref bubble) = pending_bubble {
+                            if let Ok(bf) = bubble_renderer.render(bubble) {
+                                let c =
+                                    compose(&pixels, pet_w, pet_h, Some((&bf, Placement::Above)));
+                                let mut f = nagatha_platform_linux::overlay::frame::Frame::new(
+                                    c.pixels, c.width, c.height,
+                                );
+                                f.pet_offset = (c.pet_offset.0 as i32, c.pet_offset.1 as i32);
+                                f.pet_size = (pet_w as i32, pet_h as i32);
+                                f
+                            } else {
+                                nagatha_platform_linux::overlay::frame::Frame::new(
+                                    pixels, pet_w, pet_h,
+                                )
+                            }
+                        } else {
+                            nagatha_platform_linux::overlay::frame::Frame::new(pixels, pet_w, pet_h)
+                        };
+                        overlay.present(composed);
                     }
                 }
             }
@@ -191,7 +289,16 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 if n > 0 {
                     if let Ok(cmd) = serde_json::from_slice::<CtlCommand>(&buf[..n]) {
                         let ev = Event::Ctl(cmd);
-                        let _ = core.handle(now, &ev);
+                        let actions = core.handle(now, &ev)?;
+                        process_actions(
+                            &mut core,
+                            &mut player,
+                            &mut pending_bubble,
+                            &mut bubble_until,
+                            now,
+                            actions,
+                            &mut overlay,
+                        );
                     }
                 }
             }
@@ -208,6 +315,84 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             .map(|t| Duration::from_secs_f64((t - now).max(0.01)));
 
         let _ = overlay.wait(&mut queue, &[], timeout);
+    }
+}
+
+fn process_actions(
+    _core: &mut Core,
+    player: &mut Option<AnimPlayer>,
+    pending_bubble: &mut Option<Bubble>,
+    bubble_until: &mut f64,
+    now: f64,
+    actions: Vec<Action>,
+    overlay: &mut Overlay,
+) {
+    for action in actions {
+        match action {
+            Action::Say(say) => {
+                let bubble = Bubble {
+                    text: say.text,
+                    level: say.level,
+                    buttons: say
+                        .buttons
+                        .into_iter()
+                        .map(|b| nagatha_render::bubble::Button {
+                            label: b.as_str().to_string(),
+                            kind: match b {
+                                nagatha_core::action::Button::Done => {
+                                    nagatha_render::bubble::ButtonKind::Done
+                                }
+                                nagatha_core::action::Button::Snooze5 => {
+                                    nagatha_render::bubble::ButtonKind::Snooze5
+                                }
+                                nagatha_core::action::Button::ThisIsWork => {
+                                    nagatha_render::bubble::ButtonKind::ThisIsWork
+                                }
+                                nagatha_core::action::Button::Break => {
+                                    nagatha_render::bubble::ButtonKind::Break
+                                }
+                                nagatha_core::action::Button::Mercy => {
+                                    nagatha_render::bubble::ButtonKind::Mercy
+                                }
+                                nagatha_core::action::Button::Pause1h => {
+                                    nagatha_render::bubble::ButtonKind::Pause1h
+                                }
+                                nagatha_core::action::Button::Task => {
+                                    nagatha_render::bubble::ButtonKind::Task
+                                }
+                            },
+                        })
+                        .collect(),
+                    tail_side: TailSide::Top,
+                    max_width: 240,
+                    padding: 8,
+                };
+                *pending_bubble = Some(bubble);
+                *bubble_until = now + BUBBLE_SECS;
+            }
+            Action::Anim(name) => {
+                if let Some(p) = player {
+                    p.play_if_changed(&name, now);
+                }
+            }
+            Action::MoveTo(spot) => {
+                let (x, y) = match spot {
+                    nagatha_core::action::Spot::Corner => (0, 0),
+                    nagatha_core::action::Spot::Center => {
+                        let ow = overlay.output_size().map(|(w, _)| w).unwrap_or(1920);
+                        let oh = overlay.output_size().map(|(_, h)| h).unwrap_or(1080);
+                        let pw = overlay.pet_position().0;
+                        let ph = overlay.pet_position().1;
+                        (
+                            (ow / 2).saturating_sub(pw / 2),
+                            (oh / 2).saturating_sub(ph / 2),
+                        )
+                    }
+                };
+                overlay.set_pet_position(x, y);
+            }
+            _ => {}
+        }
     }
 }
 
