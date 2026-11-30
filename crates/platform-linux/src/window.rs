@@ -35,6 +35,19 @@ impl WindowWatcher {
         })
     }
 
+    /// The window focused right now (Hyprland only), to start from before any event.
+    pub fn current() -> Option<Event> {
+        let out = std::process::Command::new("hyprctl")
+            .args(["activewindow", "-j"])
+            .output()
+            .ok()?;
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+        Some(Event::ActiveWindow {
+            app: v["class"].as_str()?.to_string(),
+            title: v["title"].as_str().unwrap_or_default().to_string(),
+        })
+    }
+
     pub fn events(&mut self) -> Vec<Event> {
         let path = match &self.socket_path {
             Some(p) => p,
@@ -98,11 +111,30 @@ fn parse_event(line: &str) -> Option<Event> {
             let fs = val == "1" || val == "true";
             Some(Event::Fullscreen(fs))
         }
-        "windowtitle" => {
-            let title = parts.next().unwrap_or("").to_string();
-            let app = String::new();
-            Some(Event::ActiveWindow { app, title })
+        // `windowtitle>>ADDRESS` carries no title and no app; reporting it as an active
+        // window wiped the current app. `windowtitlev2>>ADDRESS,TITLE` has the title.
+        "windowtitlev2" => {
+            let title = parts.next()?.split_once(',')?.1.to_string();
+            Some(Event::TitleChanged { title })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_events_never_wipe_the_app() {
+        assert!(parse_event("windowtitle>>56050a").is_none());
+        assert!(matches!(
+            parse_event("windowtitlev2>>56050a,main.rs - Code"),
+            Some(Event::TitleChanged { title }) if title == "main.rs - Code"
+        ));
+        assert!(matches!(
+            parse_event("activewindow>>firefox>>YouTube"),
+            Some(Event::ActiveWindow { app, .. }) if app == "firefox"
+        ));
     }
 }

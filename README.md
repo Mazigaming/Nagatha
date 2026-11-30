@@ -60,10 +60,22 @@ Check the model's license before sharing it; keep it in `~/.config/nagatha/skins
 - **On her own**: when nobody needs her she wanders along the screen, sits down, stretches,
   yawns, looks around or dances. Mood tags let Claude's answers trigger `[dance]`, `[laugh]`,
   `[cry]`, `[yawn]`, `[shrug]`, `[nod]`, `[no]` as well.
+- **Her day**: she tracks time per app (`~/.local/state/nagatha/days/`), says good morning
+  and asks about your plan, recaps the day after 21:00, and from 1:00 tells you to go to
+  bed. She remembers today's and yesterday's conversations ("you promised to finish X").
+- **Music**: anything playing over MPRIS (`playerctl`) makes her dance, or headbang to heavy
+  stuff, and now and then comment on the song (never for private players/windows).
+- **Windows**: she sometimes hops onto a window with a free top edge, rides along when you
+  move it and falls off when it closes.
+- **Coaches** (`coaches/*.lua`) now run every 15 s and their lines are rephrased in her voice
+  (at most every 3 min; `NAGATHA_COACH_VOICE=0` keeps the plain lines).
+- **Little things**: double-click to pat her, she naps when you are away (idle) and wakes up
+  yawning, `nagatha do dance|headbang|perch|wave|...` triggers a behaviour (keybinds!).
 - **Claude Code hooks**: add `nagatha hook` (absolute path) as an async hook for
   `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification` and `Stop` in
   `~/.claude/settings.json`. She thinks while Claude works, jumps when it needs you, and reads
-  out the end of its answer when it is done.
+  out the end of its answer when it is done. While Claude waits for you, clicking her focuses
+  the terminal/editor Claude runs in.
 
 ## License
 

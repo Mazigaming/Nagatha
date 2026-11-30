@@ -12,6 +12,7 @@ const POLL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Track {
+    pub player: String,
     pub playing: bool,
     pub artist: String,
     pub title: String,
@@ -19,7 +20,11 @@ pub struct Track {
 
 fn query() -> Option<Track> {
     let out = std::process::Command::new("playerctl")
-        .args(["metadata", "--format", "{{status}}\t{{artist}}\t{{title}}"])
+        .args([
+            "metadata",
+            "--format",
+            "{{playerName}}\t{{status}}\t{{artist}}\t{{title}}",
+        ])
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
@@ -27,8 +32,9 @@ fn query() -> Option<Track> {
         return None;
     }
     let line = String::from_utf8_lossy(&out.stdout);
-    let mut parts = line.trim_end().splitn(3, '\t');
+    let mut parts = line.trim_end().splitn(4, '\t');
     Some(Track {
+        player: parts.next()?.to_string(),
         playing: parts.next()? == "Playing",
         artist: parts.next().unwrap_or_default().to_string(),
         title: parts.next().unwrap_or_default().to_string(),
@@ -55,6 +61,7 @@ pub fn watch(sock: PathBuf) {
                         playing: now.playing,
                         artist: now.artist.clone(),
                         title: now.title.clone(),
+                        player: now.player.clone(),
                     },
                 );
                 last = now;

@@ -50,8 +50,14 @@ fn system_prompt(character: Option<&str>) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "pet", rename_all = "snake_case")]
 pub enum PetMsg {
-    /// A Claude Code lifecycle event.
-    Hook { event: String, text: Option<String> },
+    /// A Claude Code lifecycle event. `pids` are the hook's ancestor processes, used to
+    /// find (and focus) the window Claude Code runs in.
+    Hook {
+        event: String,
+        text: Option<String>,
+        #[serde(default)]
+        pids: Vec<u32>,
+    },
     /// Say something to the pet (as if typed into her bubble).
     Chat { text: String },
     /// Do something now: an animation name, or "perch" to sit on a window.
@@ -61,6 +67,8 @@ pub enum PetMsg {
         playing: bool,
         artist: String,
         title: String,
+        #[serde(default)]
+        player: String,
     },
     /// Claude's answer to a chat message.
     Answer {
@@ -132,8 +140,10 @@ pub struct Ask {
     /// Apps and title patterns that must never reach the model (from config.toml).
     pub private_apps: Vec<String>,
     pub private_titles: Vec<String>,
-    /// A coach nudge, not a user message: no screenshot, no session.
+    /// A nudge (coach, music, daily ritual), not a user message: no screenshot, no tools.
     pub coach: bool,
+    /// What she remembers: yesterday's summary and the tail of recent conversations.
+    pub memory: String,
 }
 
 /// Ask Claude in a background thread; the answer arrives on the socket as
@@ -202,7 +212,7 @@ fn active_window() -> Option<(String, String)> {
     ))
 }
 
-fn is_private(class: &str, title: &str, apps: &[String], titles: &[String]) -> bool {
+pub fn is_private(class: &str, title: &str, apps: &[String], titles: &[String]) -> bool {
     let (c, t) = (class.to_lowercase(), title.to_lowercase());
     apps.iter().any(|a| c.contains(&a.to_lowercase()))
         || titles.iter().any(|p| t.contains(&p.to_lowercase()))
@@ -257,6 +267,9 @@ fn context_line(req: &Ask, dir: &Path) -> (String, bool) {
             }
         }
     }
+    if !req.memory.is_empty() {
+        parts.push(format!("pamięć: {}", req.memory));
+    }
     (format!("[kontekst: {}]", parts.join(", ")), shot)
 }
 
@@ -278,7 +291,10 @@ fn run_claude(req: &Ask, system: &str) -> Result<(String, Option<String>), Strin
     // (it could send data anywhere), no Bash, no other files. No plugins, hooks or skills
     // either, which also keeps each message cheap and fast.
     let shot_rule = format!("Read(/{})", dir.join(SCREENSHOT).display());
-    if shot {
+    if req.coach {
+        // Nudges carry untrusted text (song titles) and need nothing from outside.
+        cmd.args(["--tools", ""]);
+    } else if shot {
         cmd.args(["--tools", "WebSearch,Read", "--allowedTools", "WebSearch"])
             .arg(&shot_rule);
     } else {
@@ -380,7 +396,67 @@ pub fn run_hook(sock: &Path) {
             }),
         _ => None,
     };
-    let _ = send(sock, &PetMsg::Hook { event, text });
+    let _ = send(
+        sock,
+        &PetMsg::Hook {
+            event,
+            text,
+            pids: ancestors(),
+        },
+    );
+}
+
+/// Our parent, its parent... up to init: one of them owns Claude Code's window.
+fn ancestors() -> Vec<u32> {
+    let mut pids = Vec::new();
+    let mut pid = std::process::id();
+    for _ in 0..16 {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            break;
+        };
+        // Field 4 is the parent pid; the command name (field 2) may contain spaces.
+        let Some(ppid) = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            .and_then(|p| p.parse::<u32>().ok())
+        else {
+            break;
+        };
+        if ppid <= 1 {
+            break;
+        }
+        pids.push(ppid);
+        pid = ppid;
+    }
+    pids
+}
+
+/// Focus the window owned by any of `pids` (Hyprland). Returns whether one was found.
+pub fn focus_window_of(pids: &[u32]) -> bool {
+    let Ok(out) = std::process::Command::new("hyprctl")
+        .args(["clients", "-j"])
+        .output()
+    else {
+        return false;
+    };
+    let Ok(clients) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return false;
+    };
+    // The nearest ancestor with a window wins (the terminal, not the desktop session).
+    for pid in pids {
+        let owns = clients
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["pid"].as_u64() == Some(u64::from(*pid)));
+        if owns {
+            return std::process::Command::new("hyprctl")
+                .args(["dispatch", "focuswindow", &format!("pid:{pid}")])
+                .status()
+                .is_ok_and(|s| s.success());
+        }
+    }
+    false
 }
 
 /// "Bash: cargo build", "Edit: main.rs"... for the tools worth showing.
@@ -481,6 +557,13 @@ mod tests {
     }
 
     #[test]
+    fn ancestors_walk_up_from_this_process() {
+        let a = ancestors();
+        assert!(!a.is_empty());
+        assert_eq!(a[0], std::os::unix::process::parent_id());
+    }
+
+    #[test]
     fn clipping_keeps_whole_words() {
         assert_eq!(clip("krótko", 20), "krótko");
         assert_eq!(clip("ala ma kota i psa", 10), "ala ma…");
@@ -492,6 +575,7 @@ mod tests {
         let m = PetMsg::Hook {
             event: "Stop".into(),
             text: Some("done".into()),
+            pids: vec![1234],
         };
         let j = serde_json::to_string(&m).unwrap();
         assert!(j.contains("\"pet\":\"hook\""), "{j}");
