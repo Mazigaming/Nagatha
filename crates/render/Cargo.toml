@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description = "Sprite loader, animation player, bubble/UI drawing for Nagatha"
+description = "Sprite and 3D model skins, animation player, bubble/UI drawing for Nagatha"
 
 [dependencies]
 nagatha-core = { path = "../core" }
@@ -13,3 +13,8 @@ fontdue = "0.9"
 thiserror = "2"
 serde = { version = "1.0", features = ["derive"] }
 toml = "0.8"
+# 3D skins: glTF loading, math, JPEG textures. No GPU; rendering is a small CPU rasterizer.
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
+glam = "0.30"
+jpeg-decoder = { version = "0.3", default-features = false }
+serde_json = "1"   # VRM extension data

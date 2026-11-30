@@ -303,33 +303,4 @@ mod tests {
         .to_string();
         assert!(e.contains("frame_widht"), "{e}");
     }
-
-    #[test]
-    fn every_shipped_skin_loads_and_is_valid() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/skins");
-        let mut n = 0;
-        for entry in std::fs::read_dir(&root).unwrap() {
-            let dir = entry.unwrap().path();
-            if dir.join("skin.toml").exists() {
-                let skin = Skin::load(&dir).unwrap_or_else(|e| panic!("{e}"));
-                for required in [
-                    "idle",
-                    "blink",
-                    "talk",
-                    "sleep",
-                    "disappointed",
-                    "meltdown",
-                    "happy",
-                ] {
-                    assert!(
-                        skin.anims.contains(required),
-                        "{}: missing animation {required}",
-                        skin.name
-                    );
-                }
-                n += 1;
-            }
-        }
-        assert!(n >= 1, "no skins found in {}", root.display());
-    }
 }

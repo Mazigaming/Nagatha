@@ -14,7 +14,12 @@ pub struct AnimDef {
 
 impl AnimDef {
     pub fn new(frames: Vec<u32>, fps: f64, looping: bool) -> Self {
-        Self { frames, fps, looping, then: None }
+        Self {
+            frames,
+            fps,
+            looping,
+            then: None,
+        }
     }
 
     pub fn with_then(mut self, then: impl Into<String>) -> Self {
@@ -61,7 +66,11 @@ pub struct AnimPlayer {
 impl AnimPlayer {
     pub fn new(default_anim: impl Into<String>) -> Self {
         let a = default_anim.into();
-        Self { anim: a.clone(), started: 0.0, fallback: a }
+        Self {
+            anim: a.clone(),
+            started: 0.0,
+            fallback: a,
+        }
     }
 
     /// Start `anim` now. Restarts even if it is already playing.
@@ -144,7 +153,10 @@ mod tests {
         d.add("idle", AnimDef::new(vec![0, 1], 2.0, true));
         d.add("still", AnimDef::new(vec![5], 1.0, true));
         d.add("blink", AnimDef::new(vec![10, 11, 10], 10.0, false));
-        d.add("yawn", AnimDef::new(vec![20, 21], 10.0, false).with_then("blink"));
+        d.add(
+            "yawn",
+            AnimDef::new(vec![20, 21], 10.0, false).with_then("blink"),
+        );
         d
     }
 

@@ -120,3 +120,15 @@ pub fn default_config_path() -> std::path::PathBuf {
         .join("nagatha")
         .join("config.toml")
 }
+
+#[cfg(test)]
+mod shipped_config_tests {
+    #[test]
+    fn shipped_default_config_parses() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../config/default.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let cfg: super::Config = toml::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(cfg.general.skin, "blob");
+    }
+}

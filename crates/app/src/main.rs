@@ -1,16 +1,20 @@
 use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::Duration;
 
+mod claude;
+use claude::PetMsg;
+
 use clap::{Parser, Subcommand};
 use nagatha_core::*;
-use nagatha_platform_linux::overlay::Overlay;
+use nagatha_platform_linux::overlay::{Overlay, TextInput};
 use nagatha_platform_linux::window::WindowWatcher;
 use nagatha_render::{
     anim::AnimPlayer,
     bubble::{Bubble, BubbleRenderer, TailSide},
     compose::{compose, Placement},
-    skin::Skin,
+    pet::PetSkin,
 };
 
 const BUBBLE_SECS: f64 = 5.0;
@@ -29,6 +33,10 @@ enum Commands {
         #[command(subcommand)]
         cmd: CtlCommands,
     },
+    /// For Claude Code hooks: reads the hook event JSON on stdin.
+    Hook,
+    /// Say something to the pet; she answers in her bubble (via Claude).
+    Chat { text: Vec<String> },
 }
 
 #[derive(Subcommand)]
@@ -64,6 +72,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match cli.command {
         Some(Commands::Ctl { cmd }) => handle_ctl(cmd),
+        Some(Commands::Hook) => {
+            claude::run_hook(&ctl_socket_path());
+            Ok(())
+        }
+        Some(Commands::Chat { text }) => {
+            let text = text.join(" ");
+            claude::send(&ctl_socket_path(), &PetMsg::Chat { text })?;
+            Ok(())
+        }
         None => run_daemon(),
     }
 }
@@ -115,16 +132,18 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         "XDG_SESSION_TYPE={}",
         std::env::var("XDG_SESSION_TYPE").unwrap_or_default()
     );
-    let _cfg = nagatha_core::load_config(&nagatha_core::default_config_path())?;
+    let cfg = nagatha_core::load_config(&nagatha_core::default_config_path())?;
     let core_cfg = CoreConfig::default();
     let mut core = Core::new(core_cfg);
     core.init()?;
 
+    // NAGATHA_SKIN overrides config.toml, for trying skins out.
+    let skin_name = std::env::var("NAGATHA_SKIN").unwrap_or_else(|_| cfg.general.skin.clone());
     let skin_dir_user = dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("nagatha")
         .join("skins")
-        .join("blob");
+        .join(&skin_name);
     let skin_dir = if skin_dir_user.exists() {
         skin_dir_user
     } else {
@@ -132,9 +151,9 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join("assets")
             .join("skins")
-            .join("blob")
+            .join(&skin_name)
     };
-    let skin = match Skin::load(&skin_dir) {
+    let mut skin = match PetSkin::load(&skin_dir) {
         Ok(s) => Some(s),
         Err(e) => {
             eprintln!("Skin load error: {}", e);
@@ -148,7 +167,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut player = skin
         .as_ref()
-        .map(|s| AnimPlayer::new(s.default_anim.clone()));
+        .map(|s| AnimPlayer::new(s.default_anim().to_string()));
 
     let mut bubble_renderer = BubbleRenderer::new();
     let font_path = PathBuf::from("/usr/share/fonts/TTF/DejaVuSans.ttf");
@@ -160,7 +179,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     println!("Config loaded, core initialized.");
     println!(
         "Skin: {}",
-        skin.as_ref().map(|s| s.name.as_str()).unwrap_or("none")
+        skin.as_ref().map(|s| s.name()).unwrap_or("none")
     );
 
     let start = std::time::Instant::now();
@@ -171,15 +190,21 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let mut pending_bubble: Option<Bubble> = None;
     let mut bubble_until: f64 = 0.0;
 
-    const CLICK_PHRASES: &[&str] = &[
-        "hi.",
-        "pay attention to me.",
-        "I'm right here.",
-        "don't ignore me.",
-        "pet me.",
-        "I see you.",
-        "you're doing great... said no one.",
-    ];
+    // Chat with the pet (click, type, Enter) and Claude Code reactions.
+    let mut chat = ChatState::Closed;
+    let mut chat_session: Option<String> = None;
+    // Lip-flap window for a spoken answer: (start, end).
+    let mut talk: Option<(f64, f64)> = None;
+    // When the last Claude Code hook arrived; "think" times out if Claude goes quiet.
+    let mut last_hook = f64::NEG_INFINITY;
+    let persona = skin.as_ref().and_then(|s| s.persona()).map(str::to_string);
+    let default_anim = skin
+        .as_ref()
+        .map(|s| s.default_anim().to_string())
+        .unwrap_or_else(|| "idle".into());
+
+    // The last rendered bubble: text only changes a few times a minute, frames 20x a second.
+    let mut bubble_cache: Option<(String, nagatha_render::bubble::BubbleFrame)> = None;
 
     loop {
         let now = start.elapsed().as_secs_f64();
@@ -197,6 +222,23 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         for ev in overlay.drain_ui_events() {
+            if ev == nagatha_core::UiEvent::PetClicked {
+                match chat {
+                    ChatState::Closed => {
+                        chat = ChatState::Typing {
+                            text: String::new(),
+                            last_key: now,
+                        };
+                        overlay.set_typing(true);
+                    }
+                    ChatState::Typing { .. } => {
+                        chat = ChatState::Closed;
+                        overlay.set_typing(false);
+                        pending_bubble = None;
+                    }
+                    ChatState::Waiting => {}
+                }
+            }
             let actions = core.handle(now, &nagatha_core::Event::Ui(ev))?;
             process_actions(
                 &mut core,
@@ -220,30 +262,73 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 &mut overlay,
             );
         }
-        for ev in overlay.drain_ui_events() {
-            if let nagatha_core::UiEvent::PetClicked = ev {
-                let idx = ((now * 7.0) as usize) % CLICK_PHRASES.len();
-                let text = CLICK_PHRASES[idx];
-                pending_bubble = Some(Bubble {
-                    text: text.to_string(),
-                    level: 0,
-                    buttons: vec![],
-                    tail_side: TailSide::Top,
-                    max_width: 240,
-                    padding: 8,
-                });
-                bubble_until = now + BUBBLE_SECS;
+        for key in overlay.drain_text() {
+            let ChatState::Typing { text, last_key } = &mut chat else {
+                continue;
+            };
+            *last_key = now;
+            match key {
+                TextInput::Text(t) if text.chars().count() < 300 => text.push_str(&t),
+                TextInput::Text(_) => {}
+                TextInput::Backspace => {
+                    text.pop();
+                }
+                TextInput::Enter if !text.trim().is_empty() => {
+                    let msg = std::mem::take(text);
+                    claude::ask(
+                        msg,
+                        chat_session.clone(),
+                        ctl_socket_path(),
+                        persona.clone(),
+                    );
+                    chat = ChatState::Waiting;
+                    overlay.set_typing(false);
+                    say(&mut pending_bubble, &mut bubble_until, now, "…", 120.0);
+                    if let Some(p) = player.as_mut() {
+                        p.play_if_changed("think", now);
+                    }
+                    break;
+                }
+                TextInput::Enter | TextInput::Escape => {
+                    chat = ChatState::Closed;
+                    overlay.set_typing(false);
+                    pending_bubble = None;
+                    break;
+                }
             }
-            let actions = core.handle(now, &nagatha_core::Event::Ui(ev))?;
-            process_actions(
-                &mut core,
-                &mut player,
-                &mut pending_bubble,
-                &mut bubble_until,
-                now,
-                actions,
-                &mut overlay,
-            );
+        }
+        if let ChatState::Typing { text, last_key } = &chat {
+            if now - last_key > CHAT_IDLE_SECS {
+                // Never hold the keyboard hostage.
+                chat = ChatState::Closed;
+                overlay.set_typing(false);
+                pending_bubble = None;
+            } else {
+                let prompt = format!("› {text}▏");
+                say(
+                    &mut pending_bubble,
+                    &mut bubble_until,
+                    now,
+                    &prompt,
+                    CHAT_IDLE_SECS,
+                );
+            }
+        }
+
+        if let Some(p) = player.as_mut() {
+            if let Some((t0, t1)) = talk {
+                if now >= t1 {
+                    talk = None;
+                    if p.anim == "talk" {
+                        p.play(default_anim.clone(), now);
+                    }
+                } else if now >= t0 && p.anim != "talk" {
+                    p.play("talk", now);
+                }
+            }
+            if p.anim == "think" && matches!(chat, ChatState::Closed) && now - last_hook > 90.0 {
+                p.play(default_anim.clone(), now);
+            }
         }
 
         if pending_bubble.is_none() || now > bubble_until {
@@ -251,28 +336,35 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if let Some(ref mut p) = player {
-            if let Some(ref skin) = skin {
-                let defs = &skin.anims;
-                if let Some(idx) = p.advance(now, defs) {
-                    if let Some(frame) = skin.sheet.frame(idx) {
-                        let pixels = frame.to_argb_premul(skin.scale);
-                        let pet_w = frame.width * skin.scale;
-                        let pet_h = frame.height * skin.scale;
-                        let composed = if let Some(ref bubble) = pending_bubble {
-                            if let Ok(bf) = bubble_renderer.render(bubble) {
-                                let c =
-                                    compose(&pixels, pet_w, pet_h, Some((&bf, Placement::Above)));
-                                let mut f = nagatha_platform_linux::overlay::frame::Frame::new(
-                                    c.pixels, c.width, c.height,
-                                );
-                                f.pet_offset = (c.pet_offset.0 as i32, c.pet_offset.1 as i32);
-                                f.pet_size = (pet_w as i32, pet_h as i32);
-                                f
-                            } else {
-                                nagatha_platform_linux::overlay::frame::Frame::new(
-                                    pixels, pet_w, pet_h,
-                                )
+            if let Some(ref mut skin) = skin {
+                if let Some(idx) = p.advance(now, skin.anims()) {
+                    if let Some(frame) = skin.frame(idx) {
+                        let pixels = frame.pixels;
+                        let pet_w = frame.width;
+                        let pet_h = frame.height;
+                        if let Some(b) = &pending_bubble {
+                            if bubble_cache.as_ref().map(|c| &c.0) != Some(&b.text) {
+                                bubble_cache = match bubble_renderer.render(b) {
+                                    Ok(bf) => Some((b.text.clone(), bf)),
+                                    Err(e) => {
+                                        eprintln!("nagatha: bubble render error: {e}");
+                                        None
+                                    }
+                                };
                             }
+                        }
+                        let bubble_frame = pending_bubble
+                            .as_ref()
+                            .and(bubble_cache.as_ref())
+                            .map(|c| &c.1);
+                        let composed = if let Some(bf) = bubble_frame {
+                            let c = compose(&pixels, pet_w, pet_h, Some((bf, Placement::Above)));
+                            let mut f = nagatha_platform_linux::overlay::frame::Frame::new(
+                                c.pixels, c.width, c.height,
+                            );
+                            f.pet_offset = (c.pet_offset.0 as i32, c.pet_offset.1 as i32);
+                            f.pet_size = (pet_w as i32, pet_h as i32);
+                            f
                         } else {
                             nagatha_platform_linux::overlay::frame::Frame::new(pixels, pet_w, pet_h)
                         };
@@ -282,40 +374,201 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        match listener.accept() {
-            Ok((mut conn, _)) => {
-                let mut buf = [0u8; 4096];
-                let n = conn.read(&mut buf)?;
-                if n > 0 {
-                    if let Ok(cmd) = serde_json::from_slice::<CtlCommand>(&buf[..n]) {
-                        let ev = Event::Ctl(cmd);
-                        let actions = core.handle(now, &ev)?;
-                        process_actions(
-                            &mut core,
-                            &mut player,
-                            &mut pending_bubble,
-                            &mut bubble_until,
-                            now,
-                            actions,
-                            &mut overlay,
-                        );
+        loop {
+            let mut conn = match listener.accept() {
+                Ok((conn, _)) => conn,
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => {
+                    eprintln!("ctl accept: {}", e);
+                    break;
+                }
+            };
+            let Some(bytes) = read_message(&mut conn) else {
+                continue;
+            };
+            if let Ok(msg) = serde_json::from_slice::<PetMsg>(&bytes) {
+                match msg {
+                    PetMsg::Chat { text } => {
+                        if !matches!(chat, ChatState::Waiting) {
+                            overlay.set_typing(false);
+                            claude::ask(
+                                text,
+                                chat_session.clone(),
+                                ctl_socket_path(),
+                                persona.clone(),
+                            );
+                            chat = ChatState::Waiting;
+                            say(&mut pending_bubble, &mut bubble_until, now, "…", 120.0);
+                            if let Some(p) = player.as_mut() {
+                                p.play_if_changed("think", now);
+                            }
+                        }
+                    }
+                    PetMsg::Answer {
+                        text,
+                        session,
+                        error,
+                    } => {
+                        chat = ChatState::Closed;
+                        if !error {
+                            chat_session = session;
+                        }
+                        let (mood, words) = claude::split_mood(&text);
+                        let secs = (words.chars().count() as f64 * 0.06 + 2.0).clamp(4.0, 16.0);
+                        say(&mut pending_bubble, &mut bubble_until, now, &words, secs);
+                        // A one-shot mood (wave, happy...) plays first, then she talks.
+                        let speak = (words.chars().count() as f64 * 0.055).clamp(1.2, 8.0);
+                        if let (Some(p), Some(skin)) = (player.as_mut(), skin.as_ref()) {
+                            let mood = mood.unwrap_or("talk");
+                            let lead = match skin.anims().get(mood) {
+                                Some(d) if !d.looping && mood != "talk" => {
+                                    p.play(mood, now);
+                                    d.frames.len() as f64 / d.fps
+                                }
+                                Some(_) if mood != "talk" => {
+                                    p.play(mood, now);
+                                    speak
+                                }
+                                _ => {
+                                    p.play(default_anim.clone(), now);
+                                    0.0
+                                }
+                            };
+                            talk = Some((now + lead, now + lead + speak));
+                        }
+                    }
+                    PetMsg::Hook { event, text } => {
+                        last_hook = now;
+                        if matches!(chat, ChatState::Closed) {
+                            on_hook(
+                                &event,
+                                text.as_deref(),
+                                now,
+                                player.as_mut(),
+                                &mut pending_bubble,
+                                &mut bubble_until,
+                            );
+                        }
                     }
                 }
+            } else if let Ok(cmd) = serde_json::from_slice::<CtlCommand>(&bytes) {
+                let ev = Event::Ctl(cmd);
+                let actions = core.handle(now, &ev)?;
+                process_actions(
+                    &mut core,
+                    &mut player,
+                    &mut pending_bubble,
+                    &mut bubble_until,
+                    now,
+                    actions,
+                    &mut overlay,
+                );
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(e) => eprintln!("ctl accept: {}", e),
         }
 
-        let timeout = player
-            .as_ref()
-            .and_then(|p| {
-                let skin = skin.as_ref()?;
-                p.next_wakeup(now, &skin.anims)
-            })
-            .map(|t| Duration::from_secs_f64((t - now).max(0.01)));
+        let mut wake = player.as_ref().and_then(|p| {
+            let skin = skin.as_ref()?;
+            p.next_wakeup(now, skin.anims())
+        });
+        let mut soonest = |t: f64| {
+            if t > now {
+                wake = Some(wake.map_or(t, |w| w.min(t)));
+            }
+        };
+        if pending_bubble.is_some() {
+            soonest(bubble_until);
+        }
+        if let Some((t0, t1)) = talk {
+            soonest(t0);
+            soonest(t1);
+        }
+        if let ChatState::Typing { last_key, .. } = &chat {
+            soonest(last_key + CHAT_IDLE_SECS);
+        }
+        let timeout = wake.map(|t| Duration::from_secs_f64((t - now).max(0.01)));
 
-        let _ = overlay.wait(&mut queue, &[], timeout);
+        // The control socket wakes the loop too: hooks and chat answers arrive there.
+        let _ = overlay.wait(&mut queue, &[listener.as_fd()], timeout);
     }
+}
+
+/// Seconds without a keypress before the chat box closes and the keyboard is released.
+const CHAT_IDLE_SECS: f64 = 60.0;
+
+enum ChatState {
+    Closed,
+    Typing { text: String, last_key: f64 },
+    Waiting,
+}
+
+fn say(pending: &mut Option<Bubble>, until: &mut f64, now: f64, text: &str, secs: f64) {
+    *pending = Some(Bubble {
+        text: text.to_string(),
+        level: 0,
+        buttons: vec![],
+        tail_side: TailSide::Top,
+        max_width: 260,
+        padding: 8,
+    });
+    *until = now + secs;
+}
+
+/// How the pet reacts to Claude Code working in a terminal somewhere.
+fn on_hook(
+    event: &str,
+    text: Option<&str>,
+    now: f64,
+    player: Option<&mut AnimPlayer>,
+    pending: &mut Option<Bubble>,
+    until: &mut f64,
+) {
+    let (anim, line, secs): (&str, Option<String>, f64) = match event {
+        "SessionStart" => ("wave", Some("O, Claude wstał. Pilnuję go.".into()), 4.0),
+        "UserPromptSubmit" => ("think", None, 0.0),
+        "PreToolUse" => ("think", text.map(|t| claude::clip(t, 60)), 3.0),
+        "Notification" => (
+            "surprised",
+            Some(claude::clip(text.unwrap_or("Claude cię woła!"), 140)),
+            10.0,
+        ),
+        "Stop" => (
+            "happy",
+            Some(text.map_or("Claude skończył.".into(), |t| claude::clip(t, 180))),
+            10.0,
+        ),
+        _ => return,
+    };
+    if let Some(p) = player {
+        if anim == "think" {
+            p.play_if_changed(anim, now);
+        } else {
+            p.play(anim, now);
+        }
+    }
+    if let Some(l) = line {
+        say(pending, until, now, &l, secs);
+    }
+}
+
+/// One message from the control socket: read until the peer closes its side or the
+/// bytes form complete JSON (`nagatha ctl` keeps its side open to read a reply).
+fn read_message(conn: &mut std::os::unix::net::UnixStream) -> Option<Vec<u8>> {
+    let _ = conn.set_read_timeout(Some(Duration::from_millis(300)));
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 4096];
+    while bytes.len() < 256 * 1024 {
+        match conn.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                bytes.extend_from_slice(&buf[..n]);
+                if serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 fn process_actions(

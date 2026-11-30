@@ -8,6 +8,8 @@ scale = 3
 levels_min = [3, 8, 18, 38]
 global_min_gap_secs = 90
 jitter = 0.15
+mercy_cap = 2
+mercy_timer_multiplier = 2.0
 
 [initiation]
 grace_min = 2

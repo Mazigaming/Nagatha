@@ -7,6 +7,56 @@ It watches what you do (locally), nudges you with sass that escalates if you ign
 
 Planning. See [ROADMAP.md](ROADMAP.md) for the full plan.
 
+## 3D skins
+
+Drop any rigged `.glb`/`.gltf` (Blender, Mixamo, Sketchfab...) into a skin folder and map
+Nagatha's moods to the model's animation clips:
+
+```toml
+# ~/.config/nagatha/skins/mypet/skin.toml
+name = "mypet"
+model = "mypet.glb"
+height = 150            # pixels; width follows the model
+default_anim = "idle"
+
+[animations.idle]
+clip = "Idle"           # clip name inside the .glb
+looping = true
+
+[animations.happy]
+clip = "Jump"
+then = "idle"
+```
+
+Then set `skin = "mypet"` in `config.toml` (or run with `NAGATHA_SKIN=mypet`). The pet is
+drawn by a small CPU rasterizer, no GPU, and every frame is cached once drawn. To list a
+model's clips, check your config and preview all animations as a PNG:
+
+```sh
+cargo run --release -p nagatha-render --example preview -- ~/.config/nagatha/skins/mypet out.png
+```
+
+All options are documented in [`crates/render/src/model/mod.rs`](crates/render/src/model/mod.rs);
+[`assets/skins/fox`](assets/skins/fox) is a complete example.
+
+### VRM avatars
+
+`.vrm` files (VRoid Studio, VRoid Hub) work too, and need no `[animations]` at all: Nagatha
+ships a humanoid animation library (`@idle`, `@talk`, `@wave`, `@think`, `@happy`, `@sleep`,
+`@disappointed`, `@meltdown`, `@surprised`, `@blink`) with blinking, breathing and lip-sync on
+the avatar's own expressions. `view = "upper"` or `"bust"` frames just the top of the model.
+Check the model's license before sharing it; keep it in `~/.config/nagatha/skins/`.
+
+## Talking to her (Claude)
+
+- **Click the pet**, type, Enter. She answers in her bubble via `claude -p` (your Claude Code
+  login, Haiku, no tools; ~3 s, a fraction of a cent). Esc or 60 s idle releases the keyboard.
+  `nagatha chat "..."` does the same from a terminal. `NAGATHA_CLAUDE_MODEL` picks the model.
+- **Claude Code hooks**: add `nagatha hook` (absolute path) as an async hook for
+  `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification` and `Stop` in
+  `~/.claude/settings.json`. She thinks while Claude works, jumps when it needs you, and reads
+  out the end of its answer when it is done.
+
 ## License
 
 MIT OR Apache-2.0

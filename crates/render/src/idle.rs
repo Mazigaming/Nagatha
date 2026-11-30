@@ -17,7 +17,11 @@ pub struct IdleScheduler {
 
 impl IdleScheduler {
     pub fn new(events: Vec<IdleEvent>, now: f64, seed: u64) -> Self {
-        let mut s = Self { next: vec![0.0; events.len()], events, rng: seed | 1 };
+        let mut s = Self {
+            next: vec![0.0; events.len()],
+            events,
+            rng: seed | 1,
+        };
         s.reset(now);
         s
     }
@@ -32,7 +36,10 @@ impl IdleScheduler {
     }
 
     fn schedule(&mut self, i: usize, now: f64) {
-        let (lo, hi) = (self.events[i].min_secs, self.events[i].max_secs.max(self.events[i].min_secs));
+        let (lo, hi) = (
+            self.events[i].min_secs,
+            self.events[i].max_secs.max(self.events[i].min_secs),
+        );
         self.next[i] = now + lo + self.rand01() * (hi - lo);
     }
 
@@ -63,7 +70,11 @@ mod tests {
     use super::*;
 
     fn ev(anim: &str, lo: f64, hi: f64) -> IdleEvent {
-        IdleEvent { anim: anim.into(), min_secs: lo, max_secs: hi }
+        IdleEvent {
+            anim: anim.into(),
+            min_secs: lo,
+            max_secs: hi,
+        }
     }
 
     #[test]
