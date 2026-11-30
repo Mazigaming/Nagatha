@@ -207,6 +207,7 @@ pub const BUILTIN: &[(&str, &str, bool)] = &[
     ("shrug", "@shrug", false),
     ("sit", "@sit", true),
     ("look_around", "@look_around", false),
+    ("headbang", "@headbang", true),
 ];
 
 /// One instant of a humanoid animation, in VRM 1.0 conventions: the character faces
@@ -623,6 +624,25 @@ fn look_around(p: &mut Pose, t: f32, h: &Hands) {
         .e("blink", blink_at(t, 1.45));
 }
 
+fn headbang(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 0.7, &h.fist);
+    // ~170 BPM: one bang every 0.35 s.
+    let bang = wave(t, 0.35);
+    let pump = wave(t, 0.7).max(0.0);
+    p.hips = Vec3::new(0.0, 0.015 * bang.abs(), 0.0);
+    p.r("head", 10.0 + 16.0 * bang, 0.0, 0.0)
+        .r("neck", 6.0 * bang, 0.0, 0.0)
+        .r("spine", 4.0 + 4.0 * bang, 0.0, 0.0)
+        .r("chest", 3.0 * bang, 0.0, 0.0)
+        .r("rightUpperArm", -30.0 * pump, 0.0, -100.0 * pump)
+        .r("rightLowerArm", 0.0, 0.0, -50.0 * pump)
+        .r("leftLowerArm", 0.0, -30.0, 0.0)
+        .r("leftUpperLeg", -6.0 * bang.max(0.0), 0.0, 0.0)
+        .r("leftLowerLeg", 10.0 * bang.max(0.0), 0.0, 0.0)
+        .e("angry", 0.35)
+        .e("aa", 0.25 + 0.2 * bang.abs());
+}
+
 const CLIPS: &[(&str, f32, PoseFn)] = &[
     ("@idle", 8.0, idle),
     ("@blink", 0.25, blink),
@@ -646,6 +666,7 @@ const CLIPS: &[(&str, f32, PoseFn)] = &[
     ("@shrug", 1.4, shrug),
     ("@sit", 6.0, sit),
     ("@look_around", 3.0, look_around),
+    ("@headbang", 2.8, headbang),
 ];
 
 /// Bake the built-in library into keyframe clips for `scene`'s humanoid.
