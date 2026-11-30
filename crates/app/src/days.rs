@@ -19,13 +19,34 @@ pub struct Day {
     pub session: Option<String>,
 }
 
+/// Owner-only directory: this is a diary of what you did and said.
 fn dir() -> PathBuf {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let d = dirs::state_dir()
-        .unwrap_or_else(std::env::temp_dir)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("."))
         .join("nagatha")
         .join("days");
-    let _ = std::fs::create_dir_all(&d);
+    let _ = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&d);
+    let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
     d
+}
+
+/// Open for writing, owner-only, refusing to follow a planted symlink.
+fn private_file(path: &std::path::Path, append: bool) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NOFOLLOW: i32 = 0o400000;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .append(append)
+        .truncate(!append)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW)
+        .open(path)
 }
 
 /// Local (date "YYYY-MM-DD", hour, minute, weekday name).
@@ -57,7 +78,10 @@ impl Day {
 
     pub fn save(&self) {
         if let Ok(t) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(dir().join(format!("{}.json", self.date)), t);
+            use std::io::Write;
+            if let Ok(mut f) = private_file(&dir().join(format!("{}.json", self.date)), false) {
+                let _ = f.write_all(t.as_bytes());
+            }
         }
     }
 
@@ -105,12 +129,11 @@ fn memory_file(date: &str) -> PathBuf {
 /// Remember one exchange.
 pub fn remember(date: &str, time: &str, user: &str, pet: &str) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(memory_file(date))
-    {
-        let one = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Ok(mut f) = private_file(&memory_file(date), true) {
+        let one = |s: &str| {
+            let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            s.chars().take(300).collect::<String>()
+        };
         let _ = writeln!(f, "{time} ty: {}\n{time} ona: {}", one(user), one(pet));
     }
 }
