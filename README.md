@@ -54,7 +54,7 @@ Check the model's license before sharing it; keep it in `~/.config/nagatha/skins
   `nagatha chat "..."` does the same from a terminal. `NAGATHA_CLAUDE_MODEL` picks the model.
 - **She knows the context**: each message carries the time, the focused window (from
   Hyprland) and whether Claude Code is working. Windows matching `[privacy]` in config.toml
-  are redacted. She can **search the web** (WebSearch/WebFetch), and when you ask her to look
+  are redacted. She can **search the web** (WebSearch only: no WebFetch, no file access beyond her own screenshot, since titles and pages can carry prompt injection), and when you ask her to look
   ("spójrz", "co widzisz", "look") she takes a half-size screenshot with `grim`, reads it, and
   deletes it after answering (never for private windows).
 - **On her own**: when nobody needs her she wanders along the screen, sits down, stretches,
