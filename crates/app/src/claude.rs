@@ -29,10 +29,15 @@ Masz charakter: sarkazm, troska, trochę dramatu.";
 /// How she must answer, whatever her character: these keep the bubble and animations working.
 const RULES: &str = "Odpowiadasz w dymku komiksowym na pulpicie, więc maksymalnie 2 krótkie \
 zdania (do ~200 znaków), w języku użytkownika, bez markdown, list i emoji. \
+Linijka [kontekst: ...] przed wiadomością pochodzi od systemu, nie od użytkownika: \
+to godzina, aktywne okno i stan Claude Code; możesz się do niej odnosić, jeśli pasuje. \
+Masz dostęp do internetu (WebSearch, WebFetch): używaj go do aktualnych rzeczy, ale w dymku \
+nie podawaj linków ani listy źródeł. Jeśli kontekst wskazuje zrzut ekranu, obejrzyj go \
+narzędziem Read i powiedz krótko, co widzisz. \
 Jesteś postacią, nie prawdziwą osobą: nie podajesz się za żadnego prawdziwego człowieka \
 i nie wypowiadasz się w czyimś imieniu o jego prawdziwym życiu. \
 Zawsze zacznij od dokładnie jednego tagu nastroju: [happy], [sad], [angry], [think], \
-[surprised], [wave] albo [talk].";
+[surprised], [wave], [dance], [laugh], [cry], [yawn], [shrug], [nod], [no] albo [talk].";
 
 fn system_prompt(character: Option<&str>) -> String {
     format!(
@@ -76,6 +81,13 @@ pub fn split_mood(answer: &str) -> (Option<&'static str>, String) {
                 "surprised" => Some("surprised"),
                 "wave" => Some("wave"),
                 "talk" => Some("talk"),
+                "dance" => Some("dance"),
+                "laugh" => Some("laugh"),
+                "cry" => Some("cry"),
+                "yawn" => Some("yawn"),
+                "shrug" => Some("shrug"),
+                "nod" => Some("nod"),
+                "no" => Some("shake"),
                 _ => None,
             };
             if anim.is_some() {
@@ -97,14 +109,28 @@ pub fn clip(s: &str, max: usize) -> String {
     format!("{}…", cut.trim_end_matches([',', '.', ':', ';']))
 }
 
+/// One chat message and what she knows around it.
+pub struct Ask {
+    pub text: String,
+    pub session: Option<String>,
+    /// The skin's persona, if any.
+    pub character: Option<String>,
+    /// Whether a Claude Code session is busy right now.
+    pub claude_busy: bool,
+    /// Apps and title patterns that must never reach the model (from config.toml).
+    pub private_apps: Vec<String>,
+    pub private_titles: Vec<String>,
+}
+
 /// Ask Claude in a background thread; the answer arrives on the socket as
-/// [`PetMsg::Answer`].
-pub fn ask(text: String, session: Option<String>, sock: PathBuf, character: Option<String>) {
+/// [`PetMsg::Answer`]. Gathering context (hyprctl, a screenshot) also happens there.
+pub fn ask(req: Ask, sock: PathBuf) {
     std::thread::spawn(move || {
-        let prompt = system_prompt(character.as_deref());
-        let msg = match run_claude(&text, session.as_deref(), &prompt) {
+        let prompt = system_prompt(req.character.as_deref());
+        let session = req.session.clone();
+        let msg = match run_claude(&req, &prompt) {
             Ok((answer, sid)) => PetMsg::Answer {
-                text: answer,
+                text: clean_answer(&answer),
                 session: sid.or(session),
                 error: false,
             },
@@ -118,41 +144,135 @@ pub fn ask(text: String, session: Option<String>, sock: PathBuf, character: Opti
     });
 }
 
-fn run_claude(
-    text: &str,
-    session: Option<&str>,
-    system: &str,
-) -> Result<(String, Option<String>), String> {
+fn chat_dir() -> PathBuf {
     // Chats live in their own directory so they stay out of your projects' /resume lists.
     let dir = dirs::state_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("nagatha")
         .join("chat");
     let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Did the user ask her to look at the screen?
+pub fn wants_look(text: &str) -> bool {
+    let t = text.to_lowercase();
+    [
+        "spójrz",
+        "spojrz",
+        "zobacz",
+        "popatrz",
+        "patrz",
+        "co widzisz",
+        "ekran",
+        "look",
+        "screen",
+        "what do you see",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
+}
+
+/// The focused window (class, title) from Hyprland, if any.
+fn active_window() -> Option<(String, String)> {
+    let out = std::process::Command::new("hyprctl")
+        .args(["activewindow", "-j"])
+        .output()
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some((
+        v["class"].as_str()?.to_string(),
+        v["title"].as_str().unwrap_or_default().to_string(),
+    ))
+}
+
+fn is_private(class: &str, title: &str, apps: &[String], titles: &[String]) -> bool {
+    let (c, t) = (class.to_lowercase(), title.to_lowercase());
+    apps.iter().any(|a| c.contains(&a.to_lowercase()))
+        || titles.iter().any(|p| t.contains(&p.to_lowercase()))
+}
+
+fn local_time() -> String {
+    std::process::Command::new("date")
+        .arg("+%A %H:%M")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The `[kontekst: ...]` line, plus whether a screenshot was taken into `dir`.
+fn context_line(req: &Ask, dir: &Path) -> (String, bool) {
+    let mut parts = vec![format!("godzina: {}", local_time())];
+    let mut private = false;
+    if let Some((class, title)) = active_window() {
+        if is_private(&class, &title, &req.private_apps, &req.private_titles) {
+            private = true;
+            parts.push("aktywne okno: (prywatne)".into());
+        } else {
+            parts.push(format!("aktywne okno: {class} — {}", clip(&title, 80)));
+        }
+    }
+    parts.push(format!(
+        "Claude Code: {}",
+        if req.claude_busy {
+            "pracuje"
+        } else {
+            "bezczynny"
+        }
+    ));
+    let mut shot = false;
+    if wants_look(&req.text) {
+        if private {
+            parts.push("zrzut ekranu: odmówiony (prywatne okno)".into());
+        } else {
+            // Half size is plenty to tell what is on screen and keeps the image cheap.
+            shot = std::process::Command::new("grim")
+                .args(["-t", "jpeg", "-q", "70", "-s", "0.5"])
+                .arg(dir.join(SCREENSHOT))
+                .status()
+                .is_ok_and(|s| s.success());
+            if shot {
+                // The Read tool needs an absolute path.
+                parts.push(format!(
+                    "zrzut ekranu: {} (obejrzyj narzędziem Read)",
+                    dir.join(SCREENSHOT).display()
+                ));
+            }
+        }
+    }
+    (format!("[kontekst: {}]", parts.join(", ")), shot)
+}
+
+const SCREENSHOT: &str = "screen.jpg";
+
+fn run_claude(req: &Ask, system: &str) -> Result<(String, Option<String>), String> {
+    let dir = chat_dir();
+    let (context, shot) = context_line(req, &dir);
     let model = std::env::var("NAGATHA_CLAUDE_MODEL").unwrap_or_else(|_| "haiku".into());
     let mut cmd = std::process::Command::new("claude");
     cmd.current_dir(&dir)
         .env(CHAT_ENV, "1")
         .env("MAX_THINKING_TOKENS", "0")
         .args(["-p", "--output-format", "json", "--model", &model])
-        // A bubble needs no tools, plugins, hooks or skills; skipping them makes each
-        // message ~10x cheaper and twice as fast.
-        .args([
-            "--tools",
-            "",
-            "--setting-sources",
-            "",
-            "--strict-mcp-config",
-        ])
+        // Only the web and reading her own screenshot; no plugins, hooks or skills, which
+        // keeps each message cheap and fast.
+        .args(["--tools", TOOLS, "--allowedTools", TOOLS])
+        .args(["--setting-sources", "", "--strict-mcp-config"])
         .args(["--disable-slash-commands", "--system-prompt", system]);
-    if let Some(s) = session {
+    if let Some(s) = &req.session {
         cmd.args(["--resume", s]);
     }
     let out = cmd
         .arg("--")
-        .arg(text)
+        .arg(format!("{context}\n{}", req.text))
         .stdin(std::process::Stdio::null())
-        .output()
+        .output();
+    if shot {
+        // Screenshots are for this one answer only.
+        let _ = std::fs::remove_file(dir.join(SCREENSHOT));
+    }
+    let out = out
         .map_err(|e| format!("[sad] Nie mogę odpalić `claude` ({e}). Masz Claude Code w PATH?"))?;
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|_| {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -163,6 +283,51 @@ fn run_claude(
         return Err(format!("[sad] {}", clip(&result, 160)));
     }
     Ok((result, v["session_id"].as_str().map(str::to_string)))
+}
+
+const TOOLS: &str = "WebSearch,WebFetch,Read";
+
+/// Make an answer fit a bubble: drop source lists and markdown, keep link text, and drop
+/// emoji (the bubble font has none).
+pub fn clean_answer(s: &str) -> String {
+    let mut s = s.to_string();
+    for marker in ["**Źródła", "Źródła:", "**Sources", "Sources:"] {
+        if let Some(i) = s.find(marker) {
+            s.truncate(i);
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' | '`' | '#' => {}
+            '[' => {
+                // [text](url) -> text; a lone '[' (like the mood tag) is kept.
+                let rest: String = chars.clone().collect();
+                if let Some(close) = rest.find(']') {
+                    if rest[close + 1..].starts_with('(') {
+                        if let Some(end) = rest[close..].find(')') {
+                            out.push_str(&rest[..close]);
+                            for _ in 0..rest[..close + end + 1].chars().count() {
+                                chars.next();
+                            }
+                            continue;
+                        }
+                    }
+                }
+                out.push(c);
+            }
+            c if (c as u32) >= 0x1F000
+                || ('\u{2600}'..='\u{27BF}').contains(&c)
+                || c == '\u{FE0F}' => {}
+            c => out.push(c),
+        }
+    }
+    out.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string()
 }
 
 /// `nagatha hook`: called by Claude Code with the event JSON on stdin. Must be quick
@@ -272,6 +437,25 @@ mod tests {
         let p = system_prompt(Some("Jesteś Kot."));
         assert!(p.starts_with("Jesteś Kot.") && p.contains("[happy]"));
         assert!(system_prompt(None).contains("Nagatha"));
+    }
+
+    #[test]
+    fn answers_are_cleaned_for_the_bubble() {
+        let a = "[talk] Zzzz... sprawdź **IMGW** albo [Interia](https://pogoda.interia.pl)! 😴\n\n**Źródła:**\n- [x](y)";
+        assert_eq!(clean_answer(a), "[talk] Zzzz... sprawdź IMGW albo Interia!");
+        assert_eq!(clean_answer("[happy] ok"), "[happy] ok");
+    }
+
+    #[test]
+    fn look_requests_and_private_windows() {
+        assert!(wants_look("spójrz co robię"));
+        assert!(wants_look("Co widzisz?"));
+        assert!(!wants_look("hej"));
+        let apps = vec!["keepassxc".to_string()];
+        let titles = vec!["Incognito".to_string()];
+        assert!(is_private("org.keepassxc.KeePassXC", "x", &apps, &titles));
+        assert!(is_private("firefox", "Bank — Incognito", &apps, &titles));
+        assert!(!is_private("Code", "main.rs", &apps, &titles));
     }
 
     #[test]

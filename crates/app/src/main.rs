@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod claude;
+mod wander;
 use claude::PetMsg;
 
 use clap::{Parser, Subcommand};
@@ -203,6 +204,14 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         .map(|s| s.default_anim().to_string())
         .unwrap_or_else(|| "idle".into());
 
+    // Idle life: walking around, sitting, stretching. Seeded from the clock.
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64);
+    let mut wander = wander::Wander::new(seed, 0.0);
+    let mut last_now = 0.0f64;
+    let mut pet_dims = (0u32, 0u32);
+
     // The last rendered bubble: text only changes a few times a minute, frames 20x a second.
     let mut bubble_cache: Option<(String, nagatha_render::bubble::BubbleFrame)> = None;
 
@@ -222,6 +231,9 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         for ev in overlay.drain_ui_events() {
+            if matches!(ev, nagatha_core::UiEvent::DragEnd { .. }) {
+                wander.interrupt(now);
+            }
             if ev == nagatha_core::UiEvent::PetClicked {
                 match chat {
                     ChatState::Closed => {
@@ -276,10 +288,15 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 TextInput::Enter if !text.trim().is_empty() => {
                     let msg = std::mem::take(text);
                     claude::ask(
-                        msg,
-                        chat_session.clone(),
+                        claude::Ask {
+                            text: msg,
+                            session: chat_session.clone(),
+                            character: persona.clone(),
+                            claude_busy: now - last_hook < 30.0,
+                            private_apps: cfg.privacy.pause_apps.clone(),
+                            private_titles: cfg.privacy.private_title_patterns.clone(),
+                        },
                         ctl_socket_path(),
-                        persona.clone(),
                     );
                     chat = ChatState::Waiting;
                     overlay.set_typing(false);
@@ -335,6 +352,29 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             pending_bubble = None;
         }
 
+        // She does her own thing only when nobody needs her.
+        if let (Some(p), Some(skin)) = (player.as_mut(), skin.as_ref()) {
+            let free = matches!(chat, ChatState::Closed)
+                && talk.is_none()
+                && pending_bubble.is_none()
+                && now - last_hook > 30.0
+                && (p.is_idle() || wander.owns(&p.anim));
+            let screen_w = overlay.output_size().map_or(1920, |(w, _)| w);
+            let (x, y) = overlay.pet_position();
+            let step = wander.tick(now, now - last_now, free, x, pet_dims, screen_w, "idle");
+            if let Some(a) = step.anim {
+                if !skin.anims().contains(a) {
+                    p.play(default_anim.clone(), now);
+                } else {
+                    p.play(a, now);
+                }
+            }
+            if let Some(nx) = step.x {
+                overlay.set_pet_position(nx, y);
+            }
+        }
+        last_now = now;
+
         if let Some(ref mut p) = player {
             if let Some(ref mut skin) = skin {
                 if let Some(idx) = p.advance(now, skin.anims()) {
@@ -342,6 +382,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                         let pixels = frame.pixels;
                         let pet_w = frame.width;
                         let pet_h = frame.height;
+                        pet_dims = (pet_w, pet_h);
                         if let Some(b) = &pending_bubble {
                             if bubble_cache.as_ref().map(|c| &c.0) != Some(&b.text) {
                                 bubble_cache = match bubble_renderer.render(b) {
@@ -392,10 +433,15 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                         if !matches!(chat, ChatState::Waiting) {
                             overlay.set_typing(false);
                             claude::ask(
-                                text,
-                                chat_session.clone(),
+                                claude::Ask {
+                                    text,
+                                    session: chat_session.clone(),
+                                    character: persona.clone(),
+                                    claude_busy: now - last_hook < 30.0,
+                                    private_apps: cfg.privacy.pause_apps.clone(),
+                                    private_titles: cfg.privacy.private_title_patterns.clone(),
+                                },
                                 ctl_socket_path(),
-                                persona.clone(),
                             );
                             chat = ChatState::Waiting;
                             say(&mut pending_bubble, &mut bubble_until, now, "…", 120.0);
@@ -485,6 +531,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         if let ChatState::Typing { last_key, .. } = &chat {
             soonest(last_key + CHAT_IDLE_SECS);
         }
+        soonest(wander.next_wake());
         let timeout = wake.map(|t| Duration::from_secs_f64((t - now).max(0.01)));
 
         // The control socket wakes the loop too: hooks and chat answers arrive there.
@@ -649,10 +696,20 @@ fn process_actions(
     }
 }
 
+/// The control socket lives in a directory only this user can enter: hooks send
+/// Claude's messages through it. Never a shared directory like /tmp.
 fn ctl_socket_path() -> PathBuf {
-    std::env::var("XDG_RUNTIME_DIR")
-        .map(|d| PathBuf::from(d).join("nagatha.sock"))
-        .unwrap_or_else(|_| PathBuf::from("/tmp/nagatha.sock"))
+    if let Ok(d) = std::env::var("XDG_RUNTIME_DIR") {
+        return PathBuf::from(d).join("nagatha.sock");
+    }
+    let dir = dirs::state_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("nagatha");
+    let _ = std::fs::create_dir_all(&dir);
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    dir.join("nagatha.sock")
 }
 
 fn parse_hhmm(s: &str) -> Option<u64> {
