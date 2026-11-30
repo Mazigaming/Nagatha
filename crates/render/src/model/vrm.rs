@@ -208,6 +208,7 @@ pub const BUILTIN: &[(&str, &str, bool)] = &[
     ("sit", "@sit", true),
     ("look_around", "@look_around", false),
     ("headbang", "@headbang", true),
+    ("dangle", "@dangle", true),
 ];
 
 /// One instant of a humanoid animation, in VRM 1.0 conventions: the character faces
@@ -643,6 +644,30 @@ fn headbang(p: &mut Pose, t: f32, h: &Hands) {
         .e("aa", 0.25 + 0.2 * bang.abs());
 }
 
+/// Picked up by the scruff: limp arms, kicking legs, swinging.
+fn dangle(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 1.2, &h.relaxed);
+    let swing = wave(t, 1.2);
+    let kick = wave(t, 0.6);
+    p.r("hips", 4.0, 0.0, 7.0 * swing)
+        .r("spine", 3.0, 0.0, -3.0 * swing)
+        .r("head", 12.0, 0.0, -6.0 * swing)
+        .r("leftShoulder", 0.0, 0.0, 6.0)
+        .r("rightShoulder", 0.0, 0.0, -6.0)
+        .r("leftUpperArm", -12.0, 0.0, 4.0 * swing)
+        .r("rightUpperArm", -12.0, 0.0, 4.0 * swing)
+        .r("leftLowerArm", 0.0, -25.0, 0.0)
+        .r("rightLowerArm", 0.0, 25.0, 0.0)
+        .r("leftUpperLeg", -14.0 * kick, 0.0, -3.0)
+        .r("rightUpperLeg", 14.0 * kick, 0.0, 3.0)
+        .r("leftLowerLeg", 10.0 + 25.0 * kick.max(0.0), 0.0, 0.0)
+        .r("rightLowerLeg", 10.0 + 25.0 * (-kick).max(0.0), 0.0, 0.0)
+        .r("leftFoot", 25.0, 0.0, 0.0)
+        .r("rightFoot", 25.0, 0.0, 0.0)
+        .e("surprised", 0.45)
+        .e("oh", 0.3);
+}
+
 const CLIPS: &[(&str, f32, PoseFn)] = &[
     ("@idle", 8.0, idle),
     ("@blink", 0.25, blink),
@@ -667,6 +692,7 @@ const CLIPS: &[(&str, f32, PoseFn)] = &[
     ("@sit", 6.0, sit),
     ("@look_around", 3.0, look_around),
     ("@headbang", 2.8, headbang),
+    ("@dangle", 2.4, dangle),
 ];
 
 /// Bake the built-in library into keyframe clips for `scene`'s humanoid.
