@@ -54,6 +54,7 @@ impl<'a> LuaApi<'a> {
             text,
             level,
             buttons: vec![],
+            coach: coach.to_string(),
         })));
         Ok(())
     }
@@ -64,6 +65,7 @@ impl<'a> LuaApi<'a> {
             text,
             level: 0,
             buttons: vec![],
+            coach: String::new(),
         })));
         Ok(())
     }
@@ -142,6 +144,69 @@ impl LineStore {
         Ok(pool.levels[idx][0].clone())
     }
 
+    /// A line for `coach` at `level`, rotating through the pool by `n`; falls back to
+    /// the nearest lower level that has lines.
+    pub fn pick(&self, coach: &str, level: u8, n: usize) -> Option<String> {
+        let pool = match coach {
+            "distraction" => &self.distraction,
+            "initiation" => &self.initiation,
+            "time" => &self.time,
+            "body" => &self.body,
+            _ => return None,
+        };
+        (1..=(level as usize).min(pool.levels.len() - 1))
+            .rev()
+            .map(|l| &pool.levels[l])
+            .find(|v| !v.is_empty())
+            .map(|v| v[n % v.len()].clone())
+    }
+
+    /// Load `lines/<coach>.toml` files: `level1..level4` arrays and a `[praise]` table.
+    pub fn load(dir: &std::path::Path) -> Self {
+        let mut store = LineStore {
+            distraction: LinePool::default(),
+            initiation: LinePool::default(),
+            time: LinePool::default(),
+            body: LinePool::default(),
+            praise: std::collections::HashMap::new(),
+        };
+        for coach in ["distraction", "initiation", "time", "body"] {
+            let Ok(text) = std::fs::read_to_string(dir.join(format!("{coach}.toml"))) else {
+                continue;
+            };
+            let Ok(table) = toml::from_str::<toml::Table>(&text) else {
+                eprintln!("nagatha: lines/{coach}.toml does not parse; skipping it");
+                continue;
+            };
+            let strings = |v: &toml::Value| -> Vec<String> {
+                v.as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|s| s.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let pool = match coach {
+                "distraction" => &mut store.distraction,
+                "initiation" => &mut store.initiation,
+                "time" => &mut store.time,
+                _ => &mut store.body,
+            };
+            for level in 1..=4 {
+                if let Some(v) = table.get(&format!("level{level}")) {
+                    pool.levels[level] = strings(v);
+                }
+            }
+            if let Some(p) = table.get("praise").and_then(|p| p.as_table()) {
+                for (k, v) in p {
+                    store.praise.insert(k.clone(), strings(v));
+                }
+            }
+        }
+        store
+    }
+
     pub fn pick_praise(&self, key: &str, _vars: &serde_json::Value) -> Result<String, LuaError> {
         let lines = self
             .praise
@@ -149,6 +214,15 @@ impl LineStore {
             .ok_or_else(|| LuaError::CoachLoad(format!("no praise: {}", key)))?;
         Ok(lines[0].clone())
     }
+}
+
+/// Replace `{name}` placeholders; unknown ones are left as they are.
+pub fn fill_vars(line: &str, vars: &std::collections::HashMap<String, String>) -> String {
+    let mut out = line.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("{{{k}}}"), v);
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -221,17 +295,43 @@ pub fn run_coaches(
 
         api_table.set(
             "say",
-            lua.create_function(
-                move |_, (coach, level, _vars): (String, u8, Value)| unsafe {
-                    let text = (*lines_ptr).pick_line(&coach, level, &serde_json::json!({}))?;
-                    (*outputs_ptr).push(Action::Say(Box::new(crate::action::Say {
-                        text,
-                        level,
-                        buttons: vec![],
-                    })));
-                    Ok(())
-                },
-            )?,
+            lua.create_function(move |_, (coach, level, vars): (String, u8, Value)| unsafe {
+                // A missing line is not an error: the app can still voice the coach.
+                let mut map = std::collections::HashMap::new();
+                if let Value::Table(t) = vars {
+                    for (k, v) in t.pairs::<String, Value>().flatten() {
+                        let v = match v {
+                            Value::String(s) => s.to_string_lossy().to_string(),
+                            Value::Integer(i) => i.to_string(),
+                            Value::Number(n) => format!("{n:.0}"),
+                            _ => continue,
+                        };
+                        map.insert(k, v);
+                    }
+                }
+                let ctx = &*ctx_ptr;
+                map.entry("mins".into())
+                    .or_insert_with(|| (ctx.category_secs / 60).to_string());
+                map.entry("app".into()).or_insert_with(|| ctx.app.clone());
+                if let Some(t) = &ctx.task {
+                    map.entry("task".into()).or_insert_with(|| t.name.clone());
+                    if let Some(est) = t.est_secs {
+                        map.entry("est".into())
+                            .or_insert_with(|| (est / 60).to_string());
+                    }
+                }
+                let text = (*lines_ptr)
+                    .pick(&coach, level, ctx.category_secs as usize)
+                    .map(|l| fill_vars(&l, &map))
+                    .unwrap_or_default();
+                (*outputs_ptr).push(Action::Say(Box::new(crate::action::Say {
+                    text,
+                    level,
+                    buttons: vec![],
+                    coach,
+                })));
+                Ok(())
+            })?,
         )?;
 
         api_table.set(
@@ -242,6 +342,7 @@ pub fn run_coaches(
                     text,
                     level: 0,
                     buttons: vec![],
+                    coach: String::new(),
                 })));
                 Ok(())
             })?,
@@ -407,6 +508,30 @@ mod tests {
     fn pick_line_unknown_coach_errors() {
         let s = store();
         assert!(s.pick_line("sleep", 1, &serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn pick_rotates_and_falls_back_to_lower_levels() {
+        let s = store();
+        assert_eq!(s.pick("distraction", 1, 1).as_deref(), Some("d-l1-b"));
+        assert_eq!(s.pick("distraction", 4, 0).as_deref(), Some("d-l2"));
+        assert_eq!(s.pick("nope", 1, 0), None);
+    }
+
+    #[test]
+    fn shipped_lines_load_and_fill() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lines");
+        let s = LineStore::load(&dir);
+        let line = s.pick("distraction", 2, 0).unwrap();
+        let mut vars = std::collections::HashMap::new();
+        vars.insert("mins".to_string(), "12".to_string());
+        vars.insert("app".to_string(), "YouTube".to_string());
+        let filled = fill_vars(&line, &vars);
+        assert!(
+            filled.contains("12") && filled.contains("YouTube"),
+            "{filled}"
+        );
+        assert!(!s.praise.is_empty());
     }
 
     #[test]

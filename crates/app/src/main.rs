@@ -198,6 +198,13 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let mut talk: Option<(f64, f64)> = None;
     // When the last Claude Code hook arrived; "think" times out if Claude goes quiet.
     let mut last_hook = f64::NEG_INFINITY;
+    // Coaches: run every TICK_SECS; their lines are voiced through Claude at most every
+    // COACH_GAP seconds (the plain line is shown otherwise, or if Claude fails).
+    let mut coach_lines: Vec<nagatha_core::action::Say> = Vec::new();
+    let mut next_tick = TICK_SECS;
+    let mut last_coach_voice = f64::NEG_INFINITY;
+    let mut coach_draft: Option<String> = None;
+    let coach_voice = std::env::var("NAGATHA_COACH_VOICE").map_or(true, |v| v != "0");
     let persona = skin.as_ref().and_then(|s| s.persona()).map(str::to_string);
     let default_anim = skin
         .as_ref()
@@ -219,15 +226,15 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         let now = start.elapsed().as_secs_f64();
 
         for ev in overlay.drain_events() {
-            let actions = core.handle(now, &ev)?;
+            let actions = handle(&mut core, now, &ev);
             process_actions(
-                &mut core,
                 &mut player,
                 &mut pending_bubble,
                 &mut bubble_until,
                 now,
                 actions,
                 &mut overlay,
+                &mut coach_lines,
             );
         }
         for ev in overlay.drain_ui_events() {
@@ -251,29 +258,78 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     ChatState::Waiting => {}
                 }
             }
-            let actions = core.handle(now, &nagatha_core::Event::Ui(ev))?;
+            let actions = handle(&mut core, now, &nagatha_core::Event::Ui(ev));
             process_actions(
-                &mut core,
                 &mut player,
                 &mut pending_bubble,
                 &mut bubble_until,
                 now,
                 actions,
                 &mut overlay,
+                &mut coach_lines,
             );
         }
         for ev in window_watcher.events() {
-            let actions = core.handle(now, &ev)?;
+            let actions = handle(&mut core, now, &ev);
             process_actions(
-                &mut core,
                 &mut player,
                 &mut pending_bubble,
                 &mut bubble_until,
                 now,
                 actions,
                 &mut overlay,
+                &mut coach_lines,
             );
         }
+        if now >= next_tick {
+            next_tick = now + TICK_SECS;
+            let actions = handle(&mut core, now, &Event::Tick);
+            process_actions(
+                &mut player,
+                &mut pending_bubble,
+                &mut bubble_until,
+                now,
+                actions,
+                &mut overlay,
+                &mut coach_lines,
+            );
+        }
+        for line in coach_lines.drain(..) {
+            let free = matches!(chat, ChatState::Closed) && talk.is_none();
+            if !free {
+                continue;
+            }
+            if coach_voice && now - last_coach_voice >= COACH_GAP {
+                last_coach_voice = now;
+                coach_draft = Some(line.text.clone());
+                let draft = if line.text.is_empty() {
+                    "(brak szkicu)"
+                } else {
+                    &line.text
+                };
+                claude::ask(
+                    claude::Ask {
+                        text: format!(
+                            "(To nie jest wiadomość od użytkownika.) Twój wewnętrzny coach \"{}\" \
+                             każe ci się odezwać, poziom upierdliwości {}/4. Szkic: \"{}\". \
+                             Powiedz to po swojemu, jednym krótkim zdaniem, pasującym do kontekstu.",
+                            line.coach, line.level, draft
+                        ),
+                        session: None,
+                        character: persona.clone(),
+                        claude_busy: now - last_hook < 30.0,
+                        private_apps: cfg.privacy.pause_apps.clone(),
+                        private_titles: cfg.privacy.private_title_patterns.clone(),
+                        coach: true,
+                    },
+                    ctl_socket_path(),
+                );
+                chat = ChatState::Waiting;
+            } else if !line.text.is_empty() {
+                say(&mut pending_bubble, &mut bubble_until, now, &line.text, 8.0);
+            }
+        }
+
         for key in overlay.drain_text() {
             let ChatState::Typing { text, last_key } = &mut chat else {
                 continue;
@@ -295,6 +351,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                             claude_busy: now - last_hook < 30.0,
                             private_apps: cfg.privacy.pause_apps.clone(),
                             private_titles: cfg.privacy.private_title_patterns.clone(),
+                            coach: false,
                         },
                         ctl_socket_path(),
                     );
@@ -440,6 +497,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                                     claude_busy: now - last_hook < 30.0,
                                     private_apps: cfg.privacy.pause_apps.clone(),
                                     private_titles: cfg.privacy.private_title_patterns.clone(),
+                                    coach: false,
                                 },
                                 ctl_socket_path(),
                             );
@@ -454,11 +512,18 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                         text,
                         session,
                         error,
+                        coach,
                     } => {
                         chat = ChatState::Closed;
-                        if !error {
+                        if !error && !coach {
                             chat_session = session;
                         }
+                        // A coach line that Claude could not voice is shown as written.
+                        let text = match (coach, error, coach_draft.take()) {
+                            (true, true, Some(d)) if !d.is_empty() => d,
+                            (true, true, _) => continue,
+                            _ => text,
+                        };
                         let (mood, words) = claude::split_mood(&text);
                         let secs = (words.chars().count() as f64 * 0.06 + 2.0).clamp(4.0, 16.0);
                         say(&mut pending_bubble, &mut bubble_until, now, &words, secs);
@@ -499,15 +564,15 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if let Ok(cmd) = serde_json::from_slice::<CtlCommand>(&bytes) {
                 let ev = Event::Ctl(cmd);
-                let actions = core.handle(now, &ev)?;
+                let actions = handle(&mut core, now, &ev);
                 process_actions(
-                    &mut core,
                     &mut player,
                     &mut pending_bubble,
                     &mut bubble_until,
                     now,
                     actions,
                     &mut overlay,
+                    &mut coach_lines,
                 );
             }
         }
@@ -532,11 +597,25 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             soonest(last_key + CHAT_IDLE_SECS);
         }
         soonest(wander.next_wake());
+        soonest(next_tick);
         let timeout = wake.map(|t| Duration::from_secs_f64((t - now).max(0.01)));
 
         // The control socket wakes the loop too: hooks and chat answers arrive there.
         let _ = overlay.wait(&mut queue, &[listener.as_fd()], timeout);
     }
+}
+
+/// How often coaches run.
+const TICK_SECS: f64 = 15.0;
+/// At most one coach line voiced through Claude per this many seconds.
+const COACH_GAP: f64 = 180.0;
+
+/// Run the core; a failing coach is logged, never fatal to the daemon.
+fn handle(core: &mut Core, now: f64, ev: &Event) -> Vec<Action> {
+    core.handle(now, ev).unwrap_or_else(|e| {
+        eprintln!("nagatha: core: {e}");
+        Vec::new()
+    })
 }
 
 /// Seconds without a keypress before the chat box closes and the keyboard is released.
@@ -619,16 +698,18 @@ fn read_message(conn: &mut std::os::unix::net::UnixStream) -> Option<Vec<u8>> {
 }
 
 fn process_actions(
-    _core: &mut Core,
     player: &mut Option<AnimPlayer>,
     pending_bubble: &mut Option<Bubble>,
     bubble_until: &mut f64,
     now: f64,
     actions: Vec<Action>,
     overlay: &mut Overlay,
+    coach_lines: &mut Vec<nagatha_core::action::Say>,
 ) {
     for action in actions {
         match action {
+            // Coach lines go to the daemon loop, which may say them in her own voice.
+            Action::Say(say) if !say.coach.is_empty() => coach_lines.push(*say),
             Action::Say(say) => {
                 let bubble = Bubble {
                     text: say.text,

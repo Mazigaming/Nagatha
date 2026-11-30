@@ -5,6 +5,10 @@ pub struct Say {
     pub text: String,
     pub level: u8,
     pub buttons: Vec<Button>,
+    /// Which coach wants this said ("" for anything else). The app may rephrase coach
+    /// lines in the pet's own voice; `text` is then the draft.
+    #[serde(default)]
+    pub coach: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
