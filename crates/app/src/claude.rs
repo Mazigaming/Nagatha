@@ -54,6 +54,14 @@ pub enum PetMsg {
     Hook { event: String, text: Option<String> },
     /// Say something to the pet (as if typed into her bubble).
     Chat { text: String },
+    /// Do something now: an animation name, or "perch" to sit on a window.
+    Do { what: String },
+    /// What the media player is doing (from the music watcher).
+    Music {
+        playing: bool,
+        artist: String,
+        title: String,
+    },
     /// Claude's answer to a chat message.
     Answer {
         text: String,

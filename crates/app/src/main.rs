@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 mod claude;
+mod music;
+mod perch;
 mod wander;
 use claude::PetMsg;
 
@@ -38,6 +40,9 @@ enum Commands {
     Hook,
     /// Say something to the pet; she answers in her bubble (via Claude).
     Chat { text: Vec<String> },
+    /// Make her do something now: an animation (dance, sit, wave, headbang...) or
+    /// `perch` to sit on a window. Handy for Hyprland keybinds.
+    Do { what: String },
 }
 
 #[derive(Subcommand)]
@@ -75,6 +80,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(Commands::Ctl { cmd }) => handle_ctl(cmd),
         Some(Commands::Hook) => {
             claude::run_hook(&ctl_socket_path());
+            Ok(())
+        }
+        Some(Commands::Do { what }) => {
+            claude::send(&ctl_socket_path(), &PetMsg::Do { what })?;
             Ok(())
         }
         Some(Commands::Chat { text }) => {
@@ -216,6 +225,17 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |d| d.as_nanos() as u64);
     let mut wander = wander::Wander::new(seed, 0.0);
+    music::watch(ctl_socket_path());
+    // Sitting on windows: the window and her offset on it, where she stood before, and a
+    // hop or fall in progress.
+    let mut perched: Option<(perch::Win, i32)> = None;
+    let mut ground_y: Option<i32> = None;
+    let mut motion: Option<Motion> = None;
+    let mut next_win_check = 0.0f64;
+    let mut force_perch = false;
+    // Song comments through Claude, at most every MUSIC_GAP seconds.
+    let mut last_music_comment = f64::NEG_INFINITY;
+    let mut last_track = String::new();
     let mut last_now = 0.0f64;
     let mut pet_dims = (0u32, 0u32);
 
@@ -240,6 +260,9 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         for ev in overlay.drain_ui_events() {
             if matches!(ev, nagatha_core::UiEvent::DragEnd { .. }) {
                 wander.interrupt(now);
+                perched = None;
+                motion = None;
+                ground_y = None;
             }
             if ev == nagatha_core::UiEvent::PetClicked {
                 match chat {
@@ -425,9 +448,66 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     p.play(a, now);
                 }
+                // Anything but sitting on a window brings her back down first.
+                if a != "sit" {
+                    if let (Some(_), Some(gy)) = (perched.take(), ground_y.take()) {
+                        motion = Some(Motion::hop((x, y), (x, gy), now, false));
+                    }
+                }
+            }
+            if (step.perch || std::mem::take(&mut force_perch))
+                && pet_dims.0 > 0
+                && perched.is_none()
+            {
+                let roll = ((now * 1000.0) as u64 ^ seed) % 1000;
+                if let Some(w) = perch::pick(&perch::windows(), pet_dims, roll as f64 / 1000.0) {
+                    let dx = (x - w.x).clamp(0, (w.w - pet_dims.0 as i32).max(0));
+                    let to = perch::seat(&w, dx, pet_dims);
+                    ground_y = Some(y);
+                    perched = Some((w, dx));
+                    motion = Some(Motion::hop((x, y), to, now, true));
+                }
             }
             if let Some(nx) = step.x {
-                overlay.set_pet_position(nx, y);
+                if motion.is_none() {
+                    overlay.set_pet_position(nx, y);
+                }
+            }
+        }
+
+        // Hops and falls move her; on a window she rides along with it.
+        if let Some(m) = motion {
+            let (x, y) = m.at(now);
+            overlay.set_pet_position(x, y);
+            if m.done(now) {
+                motion = None;
+                if let (true, Some(p)) = (m.then_sit, player.as_mut()) {
+                    p.play("sit", now);
+                }
+            }
+        } else if let Some((w, dx)) = perched.clone() {
+            if now >= next_win_check {
+                next_win_check = now + 1.0;
+                let pos = overlay.pet_position();
+                match perch::windows().into_iter().find(|v| v.addr == w.addr) {
+                    Some(v) if v.y >= 0 => {
+                        overlay.set_pet_position(
+                            perch::seat(&v, dx, pet_dims).0,
+                            perch::seat(&v, dx, pet_dims).1,
+                        );
+                        perched = Some((v, dx));
+                    }
+                    _ => {
+                        // The window went away: down she goes.
+                        let gy = ground_y.take().unwrap_or(pos.1);
+                        perched = None;
+                        motion = Some(Motion::fall(pos, (pos.0, gy), now));
+                        wander.interrupt(now);
+                        if let Some(p) = player.as_mut() {
+                            p.play("surprised", now);
+                        }
+                    }
+                }
             }
         }
         last_now = now;
@@ -548,6 +628,87 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                             talk = Some((now + lead, now + lead + speak));
                         }
                     }
+                    PetMsg::Do { what } => {
+                        if let (Some(p), Some(skin)) = (player.as_mut(), skin.as_ref()) {
+                            let anim = if what == "perch" {
+                                "sit"
+                            } else {
+                                what.as_str()
+                            };
+                            if skin.anims().contains(anim) {
+                                p.play(anim.to_string(), now);
+                                // Built-in names are 'static, so wander can own them.
+                                let builtin = nagatha_render::model::vrm::BUILTIN
+                                    .iter()
+                                    .map(|b| b.0)
+                                    .find(|n| *n == anim);
+                                if let Some(name) = builtin {
+                                    let looping = skin.anims().get(name).is_some_and(|d| d.looping);
+                                    wander.burst(now, name, if looping { 20.0 } else { 3.0 });
+                                }
+                                force_perch = what == "perch";
+                            }
+                        }
+                    }
+                    PetMsg::Music {
+                        playing,
+                        artist,
+                        title,
+                    } => {
+                        let dance = if music::is_heavy(&artist, &title) {
+                            "headbang"
+                        } else {
+                            "dance"
+                        };
+                        wander.music = playing.then_some(dance);
+                        let track = format!("{artist} — {title}");
+                        let new_song = playing && track != last_track && !title.is_empty();
+                        if playing {
+                            last_track = track.clone();
+                        }
+                        let free = matches!(chat, ChatState::Closed)
+                            && talk.is_none()
+                            && now - last_hook > 30.0;
+                        if let (true, true, Some(p), Some(skin)) =
+                            (new_song, free, player.as_mut(), skin.as_ref())
+                        {
+                            if skin.anims().contains(dance) {
+                                let secs = 10.0 + (seed % 8) as f64;
+                                wander.burst(now, dance, secs);
+                                p.play(dance, now);
+                            }
+                            // Sometimes she has an opinion about it.
+                            if now - last_music_comment > MUSIC_GAP
+                                && (now as u64).wrapping_add(seed).is_multiple_of(3)
+                            {
+                                last_music_comment = now;
+                                claude::ask(
+                                    claude::Ask {
+                                        text: format!(
+                                            "(To nie jest wiadomość od użytkownika.) Właśnie zaczęło \
+                                             lecieć: {track}. Skomentuj to krótko, w swoim stylu."
+                                        ),
+                                        session: None,
+                                        character: persona.clone(),
+                                        claude_busy: false,
+                                        private_apps: cfg.privacy.pause_apps.clone(),
+                                        private_titles: cfg.privacy.private_title_patterns.clone(),
+                                        coach: true,
+                                    },
+                                    ctl_socket_path(),
+                                );
+                                coach_draft = None;
+                                chat = ChatState::Waiting;
+                            }
+                        } else if !playing {
+                            if let Some(p) = player.as_mut() {
+                                if p.anim == "dance" || p.anim == "headbang" {
+                                    wander.interrupt(now);
+                                    p.play(default_anim.clone(), now);
+                                }
+                            }
+                        }
+                    }
                     PetMsg::Hook { event, text } => {
                         last_hook = now;
                         if matches!(chat, ChatState::Closed) {
@@ -598,12 +759,68 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         }
         soonest(wander.next_wake());
         soonest(next_tick);
+        if perched.is_some() {
+            soonest(next_win_check);
+        }
         let timeout = wake.map(|t| Duration::from_secs_f64((t - now).max(0.01)));
 
         // The control socket wakes the loop too: hooks and chat answers arrive there.
         let _ = overlay.wait(&mut queue, &[listener.as_fd()], timeout);
     }
 }
+
+/// A hop onto (or off) a window, or a fall.
+#[derive(Debug, Clone, Copy)]
+struct Motion {
+    from: (i32, i32),
+    to: (i32, i32),
+    t0: f64,
+    dur: f64,
+    lift: f64,
+    /// Fall: accelerate instead of a smooth arc.
+    falling: bool,
+    then_sit: bool,
+}
+
+impl Motion {
+    fn hop(from: (i32, i32), to: (i32, i32), now: f64, then_sit: bool) -> Self {
+        Self {
+            from,
+            to,
+            t0: now,
+            dur: 0.6,
+            lift: 50.0,
+            falling: false,
+            then_sit,
+        }
+    }
+
+    fn fall(from: (i32, i32), to: (i32, i32), now: f64) -> Self {
+        let dist = (to.1 - from.1).abs() as f64;
+        Self {
+            from,
+            to,
+            t0: now,
+            dur: (dist / 1500.0).sqrt().clamp(0.25, 0.9),
+            lift: 0.0,
+            falling: true,
+            then_sit: false,
+        }
+    }
+
+    fn at(&self, now: f64) -> (i32, i32) {
+        let t = ((now - self.t0) / self.dur).clamp(0.0, 1.0);
+        let t = if self.falling { t * t } else { t };
+        perch::arc(self.from, self.to, t, self.lift)
+    }
+
+    fn done(&self, now: f64) -> bool {
+        now - self.t0 >= self.dur
+    }
+}
+
+/// At most one comment on a song per this many seconds.
+const MUSIC_GAP: f64 = 20.0 * 60.0;
 
 /// How often coaches run.
 const TICK_SECS: f64 = 15.0;

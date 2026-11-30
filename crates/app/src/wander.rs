@@ -30,9 +30,13 @@ pub struct Step {
     pub anim: Option<&'static str>,
     /// New x for the pet's left edge.
     pub x: Option<i32>,
+    /// She would like to sit on a window rather than the floor, if there is one.
+    pub perch: bool,
 }
 
 pub struct Wander {
+    /// Music is playing: idle moments turn into dancing more often.
+    pub music: Option<&'static str>,
     rng: u64,
     state: State,
     next_at: f64,
@@ -42,6 +46,7 @@ pub struct Wander {
 impl Wander {
     pub fn new(seed: u64, now: f64) -> Self {
         let mut w = Self {
+            music: None,
             rng: seed | 1,
             state: State::Idle,
             next_at: 0.0,
@@ -83,6 +88,14 @@ impl Wander {
         self.next_at = now + self.between(GAP.0, GAP.1);
     }
 
+    /// Start `anim` right now for `secs` (e.g. a new song came on). The caller plays it.
+    pub fn burst(&mut self, now: f64, anim: &'static str, secs: f64) {
+        self.state = State::Busy {
+            anim,
+            until: now + secs,
+        };
+    }
+
     /// When the caller should wake up for her next decision.
     pub fn next_wake(&self) -> f64 {
         match self.state {
@@ -121,8 +134,8 @@ impl Wander {
                 self.x = (self.x + dir * step).clamp(0.0, max_x);
                 let arrived = (target - self.x) * dir <= 0.0 || self.x <= 0.0 || self.x >= max_x;
                 let mut out = Step {
-                    anim: None,
                     x: Some(self.x.round() as i32),
+                    ..Step::default()
                 };
                 if arrived {
                     self.state = State::Idle;
@@ -136,7 +149,7 @@ impl Wander {
                 self.next_at = now + self.between(GAP.0, GAP.1);
                 Step {
                     anim: Some(idle_anim),
-                    x: None,
+                    ..Step::default()
                 }
             }
             State::Busy { .. } => Step::default(),
@@ -161,8 +174,21 @@ impl Wander {
             self.state = State::Walking { target, dir };
             return Step {
                 anim: Some(walk_anim(dir)),
-                x: None,
+                ..Step::default()
             };
+        }
+        if let Some(dance) = self.music {
+            if self.rand() < 0.6 {
+                let secs = self.between(8.0, 16.0);
+                self.state = State::Busy {
+                    anim: dance,
+                    until: now + secs,
+                };
+                return Step {
+                    anim: Some(dance),
+                    ..Step::default()
+                };
+            }
         }
         let (anim, secs) = match self.rand() {
             r if r < 0.25 => ("sit", self.between(15.0, 40.0)),
@@ -175,9 +201,11 @@ impl Wander {
             anim,
             until: now + secs,
         };
+        let perch = anim == "sit" && self.rand() < 0.6;
         Step {
             anim: Some(anim),
             x: None,
+            perch,
         }
     }
 }
