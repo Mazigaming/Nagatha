@@ -1,0 +1,47 @@
+name = "fox"
+author = "PixelMannen (model), tomkranis (rigging & animation), @AsoboStudio & @scurest (glTF)"
+description = "A low-poly 3D fox. Swap Fox.glb for your own .glb to make it yours."
+license = "CC0-1.0 (model), CC-BY-4.0 (rigging, animation, glTF conversion)"
+model = "Fox.glb"
+height = 150
+fps = 24
+yaw = -40.0
+pitch = 12.0
+shading = "toon"
+outline = "#1c1820"
+default_anim = "idle"
+
+# Nagatha's moods -> the model's clips (Fox.glb has Survey, Walk and Run).
+[animations.idle]
+clip = "Survey"
+looping = true
+
+[animations.blink]
+clip = "Survey"
+speed = 2.0
+then = "idle"
+
+[animations.talk]
+clip = "Walk"
+speed = 0.6
+looping = true
+
+[animations.sleep]
+clip = "Survey"
+speed = 0.25
+looping = true
+
+[animations.disappointed]
+clip = "Walk"
+speed = 0.4
+looping = true
+
+[animations.meltdown]
+clip = "Run"
+speed = 1.6
+looping = true
+
+[animations.happy]
+clip = "Run"
+loops = 2
+then = "idle"

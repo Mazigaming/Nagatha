@@ -60,7 +60,12 @@ impl Frame {
         let s = self.scale.max(1) as usize;
         let (lx0, ly0) = (x0 / s, y0 / s);
         let (lx1, ly1) = (x1 / s + 1, y1 / s + 1);
-        Some((lx0 as i32, ly0 as i32, (lx1 - lx0) as i32, (ly1 - ly0) as i32))
+        Some((
+            lx0 as i32,
+            ly0 as i32,
+            (lx1 - lx0) as i32,
+            (ly1 - ly0) as i32,
+        ))
     }
 }
 

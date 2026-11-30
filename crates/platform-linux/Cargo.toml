@@ -10,7 +10,8 @@ description = "Linux (Hyprland) platform layer: layer-shell overlay, IPC, idle, 
 nagatha-core = { path = "../core" }
 nagatha-render = { path = "../render" }
 serde_json = "1"
-smithay-client-toolkit = { version = "0.21", default-features = false }
+# xkbcommon: keyboard layouts (Polish letters etc.) for typing to the pet.
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["xkbcommon"] }
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "macros"] }
 dirs = "6"

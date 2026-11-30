@@ -26,12 +26,13 @@ use smithay_client_toolkit::{
     output::{OutputHandler, OutputState},
     reexports::client::{
         globals::registry_queue_init,
-        protocol::{wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
         Connection, EventQueue, Proxy, QueueHandle,
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler, BTN_LEFT},
         Capability, SeatHandler, SeatState,
     },
@@ -65,6 +66,15 @@ const NAMESPACE: &str = "nagatha";
 /// A press that moves less than this many logical pixels is a click, not a drag.
 const CLICK_SLOP: f64 = 4.0;
 
+/// Keys typed while the pet is taking text (see [`Overlay::set_typing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextInput {
+    Text(String),
+    Backspace,
+    Enter,
+    Escape,
+}
+
 #[derive(Debug, Error)]
 pub enum PlatformError {
     #[error("wayland error: {0}")]
@@ -90,6 +100,10 @@ pub struct Overlay {
     /// Keeps the most recently attached buffer alive.
     buffer: Option<Buffer>,
     pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// True while the pet holds keyboard focus for a chat message.
+    typing: bool,
+    text: Vec<TextInput>,
 
     idle_notifier: Option<ext_idle_notifier_v1::ExtIdleNotifierV1>,
     idle_notification: Option<ext_idle_notification_v1::ExtIdleNotificationV1>,
@@ -173,6 +187,9 @@ impl Overlay {
             pool,
             buffer: None,
             pointer: None,
+            keyboard: None,
+            typing: false,
+            text: Vec::new(),
             idle_notifier,
             idle_notification: None,
             scale: 1,
@@ -244,7 +261,10 @@ impl Overlay {
 
     fn margins(&self) -> (i32, i32) {
         let off = self.frame.as_ref().map_or((0, 0), |f| f.pet_offset);
-        ((self.pet_pos.1 - off.1).max(0), (self.pet_pos.0 - off.0).max(0))
+        (
+            (self.pet_pos.1 - off.1).max(0),
+            (self.pet_pos.0 - off.0).max(0),
+        )
     }
 
     fn clamp_pet(&self, x: i32, y: i32) -> (i32, i32) {
@@ -286,7 +306,9 @@ impl Overlay {
         }
 
         let (w, h) = (frame.width as i32, frame.height as i32);
-        let Ok((buffer, canvas)) = self.pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+        let Ok((buffer, canvas)) = self
+            .pool
+            .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
         else {
             eprintln!("nagatha: warning: could not allocate a wl_shm buffer");
             return;
@@ -358,7 +380,10 @@ impl Overlay {
         let any = matches!(polled, Ok(n) if n > 0);
         let wl_ready = any && fds[0].revents().contains(PollFlags::IN);
         for (i, r) in ready.iter_mut().enumerate() {
-            *r = any && fds[i + 1].revents().intersects(PollFlags::IN | PollFlags::HUP);
+            *r = any
+                && fds[i + 1]
+                    .revents()
+                    .intersects(PollFlags::IN | PollFlags::HUP);
         }
         drop(fds);
 
@@ -376,6 +401,31 @@ impl Overlay {
     /// Idle/resume events collected since the last call.
     pub fn drain_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Take (or give back) keyboard focus. The pet normally never has it; while typing
+    /// it grabs the keyboard exclusively, so the caller must always turn this off again
+    /// (Enter, Escape, or a timeout).
+    pub fn set_typing(&mut self, on: bool) {
+        if self.typing == on {
+            return;
+        }
+        self.typing = on;
+        self.layer.set_keyboard_interactivity(if on {
+            KeyboardInteractivity::Exclusive
+        } else {
+            KeyboardInteractivity::None
+        });
+        self.layer.commit();
+    }
+
+    pub fn is_typing(&self) -> bool {
+        self.typing
+    }
+
+    /// Keys typed since the last call (only while typing).
+    pub fn drain_text(&mut self) -> Vec<TextInput> {
+        std::mem::take(&mut self.text)
     }
 
     /// Clicks and drags collected since the last call.
@@ -417,8 +467,7 @@ impl CompositorHandler for Overlay {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
-    }
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
 
     fn surface_enter(
         &mut self,
@@ -445,8 +494,7 @@ impl OutputHandler for Overlay {
     }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
-    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
 impl LayerShellHandler for Overlay {
@@ -503,6 +551,9 @@ impl SeatHandler for Overlay {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
         }
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+        }
     }
 
     fn remove_capability(
@@ -515,6 +566,11 @@ impl SeatHandler for Overlay {
         if capability == Capability::Pointer {
             if let Some(p) = self.pointer.take() {
                 p.release();
+            }
+        }
+        if capability == Capability::Keyboard {
+            if let Some(k) = self.keyboard.take() {
+                k.release();
             }
         }
     }
@@ -535,8 +591,14 @@ impl PointerHandler for Overlay {
                 continue;
             }
             match e.kind {
-                PointerEventKind::Press { button: BTN_LEFT, .. } => {
-                    self.grab = Some(Grab { start: e.position, last: e.position, moved: false });
+                PointerEventKind::Press {
+                    button: BTN_LEFT, ..
+                } => {
+                    self.grab = Some(Grab {
+                        start: e.position,
+                        last: e.position,
+                        moved: false,
+                    });
                 }
                 PointerEventKind::Motion { .. } => {
                     let Some(mut g) = self.grab else { continue };
@@ -557,11 +619,15 @@ impl PointerHandler for Overlay {
                     }
                     self.grab = Some(g);
                 }
-                PointerEventKind::Release { button: BTN_LEFT, .. } => {
+                PointerEventKind::Release {
+                    button: BTN_LEFT, ..
+                } => {
                     if let Some(g) = self.grab.take() {
                         if g.moved {
-                            self.ui_events
-                                .push(UiEvent::DragEnd { x: self.pet_pos.0, y: self.pet_pos.1 });
+                            self.ui_events.push(UiEvent::DragEnd {
+                                x: self.pet_pos.0,
+                                y: self.pet_pos.1,
+                            });
                         } else {
                             self.ui_events.push(UiEvent::PetClicked);
                         }
@@ -570,6 +636,92 @@ impl PointerHandler for Overlay {
                 _ => {}
             }
         }
+    }
+}
+
+impl Overlay {
+    fn key(&mut self, event: KeyEvent) {
+        if !self.typing {
+            return;
+        }
+        let input = match event.keysym {
+            Keysym::Return | Keysym::KP_Enter => TextInput::Enter,
+            Keysym::Escape => TextInput::Escape,
+            Keysym::BackSpace => TextInput::Backspace,
+            _ => match event.utf8 {
+                Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => TextInput::Text(t),
+                _ => return,
+            },
+        };
+        self.text.push(input);
+    }
+}
+
+impl KeyboardHandler for Overlay {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(event);
+    }
+
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key(event);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: Modifiers,
+        _: RawModifiers,
+        _: u32,
+    ) {
     }
 }
 
@@ -603,7 +755,9 @@ impl Dispatch2<ext_idle_notification_v1::ExtIdleNotificationV1, Overlay> for () 
         match event {
             // The core treats `IdleFor { secs > 0 }` as "user is away".
             ext_idle_notification_v1::Event::Idled => {
-                state.events.push(Event::IdleFor { secs: IDLE_TIMEOUT_SECS });
+                state.events.push(Event::IdleFor {
+                    secs: IDLE_TIMEOUT_SECS,
+                });
             }
             ext_idle_notification_v1::Event::Resumed => state.events.push(Event::Resumed),
             _ => {}
