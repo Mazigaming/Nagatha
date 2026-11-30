@@ -639,8 +639,37 @@ fn load_uri(dir: &Path, uri: &str) -> Result<Vec<u8>, String> {
             .ok_or("only base64 data: URIs are supported")?;
         return base64_decode(data);
     }
-    let file = dir.join(percent_decode(uri));
-    std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))
+    // Model files come from the internet: only relative paths inside the skin directory.
+    let rel = percent_decode(uri);
+    let rel_path = Path::new(&rel);
+    if uri.contains("://")
+        || rel_path.is_absolute()
+        || rel_path.components().any(|c| {
+            !matches!(
+                c,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        })
+    {
+        return Err(format!(
+            "refusing to read {uri:?}: files must sit next to the model"
+        ));
+    }
+    let file = dir.join(rel_path);
+    let real = file
+        .canonicalize()
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let root = dir.canonicalize().map_err(|e| e.to_string())?;
+    if !real.starts_with(&root) || !real.is_file() {
+        return Err(format!(
+            "refusing to read {uri:?}: it leaves the skin directory"
+        ));
+    }
+    const MAX: u64 = 256 * 1024 * 1024;
+    if real.metadata().map_err(|e| e.to_string())?.len() > MAX {
+        return Err(format!("{uri:?} is larger than 256 MB"));
+    }
+    std::fs::read(&real).map_err(|e| format!("cannot read {}: {e}", real.display()))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -753,6 +782,20 @@ mod tests {
     fn base64_round_trip() {
         assert_eq!(base64_decode("aGVsbG8=").unwrap(), b"hello");
         assert_eq!(base64_decode("aGk").unwrap(), b"hi");
+    }
+
+    #[test]
+    fn model_files_cannot_reach_outside_their_directory() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/skins/fox");
+        for uri in [
+            "../blob/sheet.png",
+            "/etc/passwd",
+            "file:///etc/passwd",
+            "%2e%2e/blob/skin.toml",
+        ] {
+            assert!(load_uri(&dir, uri).is_err(), "{uri} was allowed");
+        }
+        assert!(load_uri(&dir, "skin.toml").is_ok());
     }
 
     #[test]

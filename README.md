@@ -52,6 +52,14 @@ Check the model's license before sharing it; keep it in `~/.config/nagatha/skins
 - **Click the pet**, type, Enter. She answers in her bubble via `claude -p` (your Claude Code
   login, Haiku, no tools; ~3 s, a fraction of a cent). Esc or 60 s idle releases the keyboard.
   `nagatha chat "..."` does the same from a terminal. `NAGATHA_CLAUDE_MODEL` picks the model.
+- **She knows the context**: each message carries the time, the focused window (from
+  Hyprland) and whether Claude Code is working. Windows matching `[privacy]` in config.toml
+  are redacted. She can **search the web** (WebSearch/WebFetch), and when you ask her to look
+  ("spójrz", "co widzisz", "look") she takes a half-size screenshot with `grim`, reads it, and
+  deletes it after answering (never for private windows).
+- **On her own**: when nobody needs her she wanders along the screen, sits down, stretches,
+  yawns, looks around or dances. Mood tags let Claude's answers trigger `[dance]`, `[laugh]`,
+  `[cry]`, `[yawn]`, `[shrug]`, `[nod]`, `[no]` as well.
 - **Claude Code hooks**: add `nagatha hook` (absolute path) as an async hook for
   `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `Notification` and `Stop` in
   `~/.claude/settings.json`. She thinks while Claude works, jumps when it needs you, and reads

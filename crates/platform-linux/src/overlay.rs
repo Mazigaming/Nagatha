@@ -242,9 +242,12 @@ impl Overlay {
 
     /// Move the sprite, clamped to the output.
     pub fn set_pet_position(&mut self, x: i32, y: i32) {
-        self.pet_pos = self.clamp_pet(x, y);
-        self.dirty = true;
-        self.try_commit();
+        let pos = self.clamp_pet(x, y);
+        if pos != self.pet_pos {
+            self.pet_pos = pos;
+            // Moving only changes the layer margins; no new buffer needed.
+            self.commit_move();
+        }
     }
 
     // --- drawing ---------------------------------------------------------------------------

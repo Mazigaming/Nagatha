@@ -357,7 +357,14 @@ impl ModelSkin {
             "bust" => 0.36,
             _ => 1.0,
         };
-        let (camera, width) = fit_camera(&scene, rot, cfg.height, cfg.zoom, keep, &frames);
+        // Avatars are framed on how they stand (plus headroom), so raised arms in one
+        // animation do not shrink her in all the others; models without a humanoid are
+        // framed on every pose.
+        let stand: Vec<(Option<usize>, f32)> = match (&scene.vrm, anims.get(&cfg.default_anim)) {
+            (Some(_), Some(def)) => def.frames.iter().map(|&i| frames[i as usize]).collect(),
+            _ => Vec::new(),
+        };
+        let (camera, width) = fit_camera(&scene, rot, cfg.height, cfg.zoom, keep, &frames, &stand);
         let look = Look {
             shading: match cfg.shading.as_str() {
                 "soft" => Shading::Soft,
@@ -489,6 +496,7 @@ fn fit_camera(
     zoom: f32,
     keep: f32,
     frames: &[(Option<usize>, f32)],
+    stand: &[(Option<usize>, f32)],
 ) -> (Camera, u32) {
     // A few dozen samples across all clips are plenty to find the extremes.
     let step = (frames.len() / 32).max(1);
@@ -497,6 +505,22 @@ fn fit_camera(
         samples.push((None, 0.0));
     }
     let mut posed = Posed::default();
+    // Height from the standing pose (avatars), with 12% headroom for waving hands and hops.
+    let mut stand_y = None;
+    if !stand.is_empty() {
+        let (mut slo, mut shi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for &(clip, t) in stand.iter().step_by((stand.len() / 8).max(1)) {
+            scene.pose_into(clip, t, &mut posed);
+            for p in posed.positions.iter().flatten() {
+                let y = (rot * *p).y;
+                slo = slo.min(y);
+                shi = shi.max(y);
+            }
+        }
+        if slo.is_finite() && shi > slo {
+            stand_y = Some((slo, shi + (shi - slo) * 0.12));
+        }
+    }
     // Pass 1: full extents. Pass 2 (cropped views): horizontal extents above the cut.
     let mut extents = |min_y: f32| {
         let mut lo = Vec3::splat(f32::INFINITY);
@@ -517,6 +541,10 @@ fn fit_camera(
     if !lo.is_finite() || !hi.is_finite() {
         lo = Vec3::splat(-0.5);
         hi = Vec3::splat(0.5);
+    }
+    if let Some((y0, y1)) = stand_y {
+        lo.y = y0;
+        hi.y = y1;
     }
     let cropped = keep < 1.0;
     if cropped {

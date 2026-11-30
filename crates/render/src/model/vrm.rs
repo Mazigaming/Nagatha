@@ -195,6 +195,18 @@ pub const BUILTIN: &[(&str, &str, bool)] = &[
     ("wave", "@wave", false),
     ("think", "@think", true),
     ("surprised", "@surprised", false),
+    ("walk_left", "@walk_left", true),
+    ("walk_right", "@walk_right", true),
+    ("dance", "@dance", true),
+    ("stretch", "@stretch", false),
+    ("yawn", "@yawn", false),
+    ("nod", "@nod", false),
+    ("shake", "@shake", false),
+    ("laugh", "@laugh", false),
+    ("cry", "@cry", true),
+    ("shrug", "@shrug", false),
+    ("sit", "@sit", true),
+    ("look_around", "@look_around", false),
 ];
 
 /// One instant of a humanoid animation, in VRM 1.0 conventions: the character faces
@@ -446,6 +458,171 @@ fn surprised(p: &mut Pose, t: f32, h: &Hands) {
         .e("oh", 0.4 * k);
 }
 
+/// Ease in over `fade_in` seconds and out over the last `fade_out` of `dur`.
+fn envelope(t: f32, dur: f32, fade_in: f32, fade_out: f32) -> f32 {
+    smooth(t / fade_in) * smooth((dur - t) / fade_out)
+}
+
+/// Walking in place, turned toward the screen edge she is heading for (`dir` +1 = right).
+fn walk(p: &mut Pose, t: f32, h: &Hands, dir: f32) {
+    base(p, t, 1.0, &h.relaxed);
+    let s = wave(t, 1.0);
+    p.hips = Vec3::new(0.0, 0.025 * wave(t, 0.5).abs(), 0.0);
+    p.r("hips", 0.0, 62.0 * dir, 0.0)
+        // ...but she keeps an eye on you.
+        .r("head", 0.0, -22.0 * dir, 0.0)
+        .r("leftUpperLeg", -26.0 * s, 0.0, 0.0)
+        .r("rightUpperLeg", 26.0 * s, 0.0, 0.0)
+        .r("leftLowerLeg", 8.0 + 34.0 * (-s).max(0.0), 0.0, 0.0)
+        .r("rightLowerLeg", 8.0 + 34.0 * s.max(0.0), 0.0, 0.0)
+        .r("leftUpperArm", 18.0 * s, 0.0, 0.0)
+        .r("rightUpperArm", -18.0 * s, 0.0, 0.0)
+        .r("spine", 0.0, -6.0 * s * dir, 0.0)
+        .e("relaxed", 0.3);
+}
+
+fn walk_left(p: &mut Pose, t: f32, h: &Hands) {
+    walk(p, t, h, -1.0);
+}
+
+fn walk_right(p: &mut Pose, t: f32, h: &Hands) {
+    walk(p, t, h, 1.0);
+}
+
+fn dance(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 1.2, &h.fist);
+    let (sway, beat) = (wave(t, 1.2), wave(t, 0.6));
+    p.hips = Vec3::new(0.0, 0.02 * beat.abs(), 0.0);
+    p.r("hips", 0.0, 10.0 * wave(t, 2.4), 6.0 * sway)
+        .r("spine", 0.0, 0.0, -4.0 * sway)
+        .r("leftUpperArm", 0.0, 0.0, 70.0 * sway.max(0.0))
+        .r("rightUpperArm", 0.0, 0.0, -70.0 * (-sway).max(0.0))
+        .r("leftLowerArm", 0.0, 0.0, 60.0 * sway.max(0.0))
+        .r("rightLowerArm", 0.0, 0.0, -60.0 * (-sway).max(0.0))
+        .r("head", 5.0 * beat, 0.0, 7.0 * sway)
+        .r("leftUpperLeg", -8.0 * sway.max(0.0), 0.0, 0.0)
+        .r("rightUpperLeg", -8.0 * (-sway).max(0.0), 0.0, 0.0)
+        .r("leftLowerLeg", 14.0 * sway.max(0.0), 0.0, 0.0)
+        .r("rightLowerLeg", 14.0 * (-sway).max(0.0), 0.0, 0.0)
+        .e("relaxed", 0.8)
+        .e("aa", 0.15 + 0.15 * beat.abs());
+}
+
+fn stretch(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 4.0, &h.relaxed);
+    let k = envelope(t, 2.6, 0.6, 0.6);
+    p.r("leftUpperArm", -10.0 * k, 0.0, 118.0 * k)
+        .r("rightUpperArm", -10.0 * k, 0.0, -118.0 * k)
+        .r("leftLowerArm", 0.0, 0.0, 30.0 * k)
+        .r("rightLowerArm", 0.0, 0.0, -30.0 * k)
+        .r("spine", -7.0 * k, 0.0, 0.0)
+        .r("chest", -5.0 * k, 0.0, 0.0)
+        .r("head", -12.0 * k, 0.0, 0.0)
+        .e("blink", k)
+        .e("oh", 0.6 * k);
+}
+
+fn yawn(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 4.0, &h.relaxed);
+    let k = envelope(t, 2.2, 0.4, 0.5);
+    p.r("rightUpperArm", -42.0 * k, 0.0, -14.0 * k)
+        .r("rightLowerArm", 0.0, 132.0 * k, 0.0)
+        .r("rightHand", 0.0, 0.0, 15.0 * k)
+        .r("head", -10.0 * k, 0.0, 6.0 * k)
+        .r("spine", -3.0 * k, 0.0, 0.0)
+        .e("oh", 0.9 * k)
+        .e("blink", 0.85 * k);
+}
+
+fn nod(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 4.0, &h.relaxed);
+    let k = envelope(t, 1.2, 0.1, 0.25);
+    p.r("head", 12.0 * wave(t, 0.4).max(0.0) * k, 0.0, 0.0)
+        .r("neck", 4.0 * wave(t, 0.4).max(0.0) * k, 0.0, 0.0)
+        .e("relaxed", 0.6);
+}
+
+fn shake(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 4.0, &h.relaxed);
+    let k = envelope(t, 1.2, 0.1, 0.25);
+    p.r("head", 3.0 * k, 16.0 * wave(t, 0.4) * k, 0.0)
+        .r("neck", 0.0, 5.0 * wave(t, 0.4) * k, 0.0)
+        .e("sad", 0.35 * k)
+        .e("angry", 0.2 * k);
+}
+
+fn laugh(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 4.0, &h.relaxed);
+    let k = envelope(t, 1.6, 0.15, 0.4);
+    let ha = wave(t, 0.2).abs();
+    p.r("spine", -6.0 * k, 0.0, 0.0)
+        .r("head", -10.0 * k, 0.0, 4.0 * k)
+        .r("leftShoulder", 0.0, 0.0, 4.0 * ha * k)
+        .r("rightShoulder", 0.0, 0.0, -4.0 * ha * k)
+        .r("leftUpperArm", -20.0 * k, 0.0, 10.0 * k)
+        .r("leftLowerArm", 0.0, -70.0 * k, 0.0)
+        .e("happy", k)
+        .e("aa", 0.7 * ha * k);
+}
+
+fn cry(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 3.0, &h.relaxed);
+    let sob = wave(t, 0.3);
+    p.r("leftUpperArm", -45.0, 0.0, 35.0)
+        .r("rightUpperArm", -45.0, 0.0, -35.0)
+        .r("leftLowerArm", 0.0, -140.0, 0.0)
+        .r("rightLowerArm", 0.0, 140.0, 0.0)
+        .r("head", 15.0, 0.0, 0.0)
+        .r("spine", 8.0, 0.0, 0.0)
+        .r("leftShoulder", 0.0, 0.0, 3.0 * sob)
+        .r("rightShoulder", 0.0, 0.0, -3.0 * sob)
+        .e("sad", 1.0)
+        .e("blink", 0.6);
+}
+
+fn shrug(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 4.0, &h.relaxed);
+    let k = envelope(t, 1.4, 0.25, 0.35);
+    p.r("leftShoulder", 0.0, 0.0, 12.0 * k)
+        .r("rightShoulder", 0.0, 0.0, -12.0 * k)
+        .r("leftUpperArm", 0.0, 0.0, 18.0 * k)
+        .r("rightUpperArm", 0.0, 0.0, -18.0 * k)
+        .r("leftLowerArm", 0.0, -75.0 * k, 0.0)
+        .r("rightLowerArm", 0.0, 75.0 * k, 0.0)
+        .r("leftHand", 60.0 * k, 0.0, 0.0)
+        .r("rightHand", 60.0 * k, 0.0, 0.0)
+        .r("head", 0.0, 0.0, 10.0 * k)
+        .e("relaxed", 0.4)
+        .e("ou", 0.2 * k);
+}
+
+fn sit(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 6.0, &h.relaxed);
+    p.hips = Vec3::new(0.0, -0.46, 0.0);
+    p.r("leftUpperLeg", -82.0, 0.0, -4.0)
+        .r("rightUpperLeg", -82.0, 0.0, 4.0)
+        .r("leftLowerLeg", 84.0, 0.0, 0.0)
+        .r("rightLowerLeg", 84.0, 0.0, 0.0)
+        .r("leftUpperArm", -32.0, 0.0, 8.0)
+        .r("rightUpperArm", -32.0, 0.0, -8.0)
+        .r("leftLowerArm", 0.0, -30.0, 0.0)
+        .r("rightLowerArm", 0.0, 30.0, 0.0)
+        .r("spine", 4.0, 0.0, 0.0)
+        .r("head", 3.0, 10.0 * wave(t, 6.0), 0.0)
+        .e("relaxed", 0.3)
+        .e("blink", blink_at(t, 2.0).max(blink_at(t, 4.4)));
+}
+
+fn look_around(p: &mut Pose, t: f32, h: &Hands) {
+    base(p, t, 3.0, &h.relaxed);
+    let l = wave(t, 3.0);
+    p.r("head", 0.0, 30.0 * l, 0.0)
+        .r("neck", 0.0, 10.0 * l, 0.0)
+        .r("leftEye", 0.0, 14.0 * l, 0.0)
+        .r("rightEye", 0.0, 14.0 * l, 0.0)
+        .e("blink", blink_at(t, 1.45));
+}
+
 const CLIPS: &[(&str, f32, PoseFn)] = &[
     ("@idle", 8.0, idle),
     ("@blink", 0.25, blink),
@@ -457,6 +634,18 @@ const CLIPS: &[(&str, f32, PoseFn)] = &[
     ("@wave", 2.4, wave_hello),
     ("@think", 4.0, think),
     ("@surprised", 1.0, surprised),
+    ("@walk_left", 1.0, walk_left),
+    ("@walk_right", 1.0, walk_right),
+    ("@dance", 2.4, dance),
+    ("@stretch", 2.6, stretch),
+    ("@yawn", 2.2, yawn),
+    ("@nod", 1.2, nod),
+    ("@shake", 1.2, shake),
+    ("@laugh", 1.6, laugh),
+    ("@cry", 3.0, cry),
+    ("@shrug", 1.4, shrug),
+    ("@sit", 6.0, sit),
+    ("@look_around", 3.0, look_around),
 ];
 
 /// Bake the built-in library into keyframe clips for `scene`'s humanoid.

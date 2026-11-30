@@ -45,3 +45,11 @@ looping = true
 clip = "Run"
 loops = 2
 then = "idle"
+
+[animations.walk_left]
+clip = "Walk"
+looping = true
+
+[animations.walk_right]
+clip = "Walk"
+looping = true
