@@ -422,6 +422,11 @@ impl Overlay {
         self.layer.commit();
     }
 
+    /// True while she is being dragged around (held and moved past the click slop).
+    pub fn is_dragging(&self) -> bool {
+        self.grab.is_some_and(|g| g.moved)
+    }
+
     pub fn is_typing(&self) -> bool {
         self.typing
     }

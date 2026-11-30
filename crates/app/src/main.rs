@@ -249,6 +249,7 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let mut motion: Option<Motion> = None;
     let mut next_win_check = 0.0f64;
     let mut force_perch = false;
+    let mut was_dragging = false;
     // Song comments through Claude, at most every MUSIC_GAP seconds.
     let mut last_music_comment = f64::NEG_INFINITY;
     let mut last_track = String::new();
@@ -277,8 +278,14 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             if matches!(ev, nagatha_core::UiEvent::DragEnd { .. }) {
                 wander.interrupt(now);
                 perched = None;
-                motion = None;
                 ground_y = None;
+                was_dragging = false;
+                // Put down: a little bounce and a surprised face.
+                let pos = overlay.pet_position();
+                motion = Some(Motion::bounce(pos, now));
+                if let Some(p) = player.as_mut() {
+                    p.play("surprised", now);
+                }
             }
             if ev == nagatha_core::UiEvent::PetClicked {
                 let mut handled = false;
@@ -349,6 +356,19 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     pending_bubble = None;
                 }
                 ChatState::Waiting => {}
+            }
+        }
+
+        // Picked up: she dangles until she is put down (DragEnd above).
+        if overlay.is_dragging() && !was_dragging {
+            was_dragging = true;
+            wander.interrupt(now);
+            perched = None;
+            motion = None;
+            if let (Some(p), Some(skin)) = (player.as_mut(), skin.as_ref()) {
+                if skin.anims().contains("dangle") {
+                    p.play("dangle", now);
+                }
             }
         }
 
@@ -1011,6 +1031,19 @@ impl Motion {
             lift: 50.0,
             falling: false,
             then_sit,
+        }
+    }
+
+    /// Landing in place after being put down.
+    fn bounce(at: (i32, i32), now: f64) -> Self {
+        Self {
+            from: at,
+            to: at,
+            t0: now,
+            dur: 0.35,
+            lift: 22.0,
+            falling: false,
+            then_sit: false,
         }
     }
 
