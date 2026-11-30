@@ -114,6 +114,9 @@ impl Core {
                 self.ctx.app = app.clone();
                 self.ctx.title = title.clone();
             }
+            Event::TitleChanged { title } => {
+                self.ctx.title = title.clone();
+            }
             Event::Fullscreen(fs) => {
                 self.ctx.fullscreen = *fs;
             }
@@ -157,7 +160,6 @@ impl Core {
                 _ => {}
             },
             Event::Tick => {}
-            _ => {}
         }
 
         if !self.ctx.paused && !self.ctx.fullscreen && self.ctx.idle_secs == 0 {
