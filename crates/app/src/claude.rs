@@ -59,6 +59,9 @@ pub enum PetMsg {
         text: String,
         session: Option<String>,
         error: bool,
+        /// Answer to a coach prompt rather than to the user.
+        #[serde(default)]
+        coach: bool,
     },
 }
 
@@ -121,6 +124,8 @@ pub struct Ask {
     /// Apps and title patterns that must never reach the model (from config.toml).
     pub private_apps: Vec<String>,
     pub private_titles: Vec<String>,
+    /// A coach nudge, not a user message: no screenshot, no session.
+    pub coach: bool,
 }
 
 /// Ask Claude in a background thread; the answer arrives on the socket as
@@ -134,11 +139,13 @@ pub fn ask(req: Ask, sock: PathBuf) {
                 text: clean_answer(&answer),
                 session: sid.or(session),
                 error: false,
+                coach: req.coach,
             },
             Err(e) => PetMsg::Answer {
                 text: e,
                 session,
                 error: true,
+                coach: req.coach,
             },
         };
         let _ = send(&sock, &msg);
@@ -223,7 +230,7 @@ fn context_line(req: &Ask, dir: &Path) -> (String, bool) {
         }
     ));
     let mut shot = false;
-    if wants_look(&req.text) {
+    if !req.coach && wants_look(&req.text) {
         if private {
             parts.push("zrzut ekranu: odmówiony (prywatne okno)".into());
         } else {

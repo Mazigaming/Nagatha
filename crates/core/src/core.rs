@@ -17,6 +17,22 @@ pub enum CoreError {
     Persistence(#[from] crate::persistence::PersistenceError),
 }
 
+/// Where `coaches/` and `lines/` live: `$NAGATHA_DATA`, else `~/.config/nagatha` when it
+/// has its own coaches, else the source checkout this binary was built from, else ".".
+/// Independent of the working directory, so `exec-once = nagatha` finds them too.
+pub fn data_dir() -> std::path::PathBuf {
+    if let Some(d) = std::env::var_os("NAGATHA_DATA") {
+        return d.into();
+    }
+    let user = dirs::config_dir().map(|d| d.join("nagatha"));
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    [user, Some(repo)]
+        .into_iter()
+        .flatten()
+        .find(|d| d.join("coaches").is_dir())
+        .unwrap_or_else(|| ".".into())
+}
+
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
     pub rules_path: std::path::PathBuf,
@@ -78,7 +94,9 @@ impl Core {
                 .ok()
                 .unwrap_or_default(),
         );
-        self.coaches = crate::lua::load_coaches(&self.lua, std::path::Path::new("coaches"))?;
+        let data = data_dir();
+        self.coaches = crate::lua::load_coaches(&self.lua, &data.join("coaches"))?;
+        self.lines = crate::lua::LineStore::load(&data.join("lines"));
         Ok(())
     }
 
